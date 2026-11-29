@@ -11,7 +11,7 @@ console.log("\u2713 SNIPPET is embed/edit-with-shelley.html");
 function check(origin: string, shelleyHost: string | undefined, vmHost: string): void {
   const got = embedSnippet({ origin, hostname: new URL(origin).hostname }, shelleyHost);
   const want = { snippet: SNIPPET.replace(SNIPPET_SHELLEY, `${origin}/`), vmHost };
-  if (JSON.stringify(got) !== JSON.stringify(want) || !got.snippet.includes(`src="${origin}/"`)) {
+  if (JSON.stringify(got) !== JSON.stringify(want) || !got.snippet.includes(`src="${origin}/edit-site/widget.js"`)) {
     throw new Error(
       `${origin}, ${shelleyHost}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`,
     );

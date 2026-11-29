@@ -961,6 +961,18 @@ const queueMenuRef = ref<HTMLDivElement | null>(null);
 const slashMenuRef = ref<HTMLDivElement | null>(null);
 const profileMenuRef = ref<HTMLDivElement | null>(null);
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const embedParent = window.parent !== window && document.referrer
+  ? new URL(document.referrer).origin : "";
+function focusFromEmbed(event: MessageEvent) {
+  if (embedParent && event.source === window.parent && event.origin === embedParent && event.data === "site-focus-chat")
+    textareaRef.value?.focus({ preventScroll: true });
+}
+onMounted(() => {
+  if (!embedParent) return;
+  window.addEventListener("message", focusFromEmbed);
+  window.parent.postMessage("site-chat-ready", embedParent);
+});
+onUnmounted(() => window.removeEventListener("message", focusFromEmbed));
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const screenRecordingAvailable =
   typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";

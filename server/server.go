@@ -681,6 +681,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// API routes live on their own mux so the "GET /" UI catch-all below
 	// cannot shadow them: a wrong method on an API path gets ServeMux's 405.
 	api := http.NewServeMux()
+	registerSiteEditAssets(mux)
+	api.HandleFunc("GET /api/edit-site/draft/{id}", liveSiteDraft)
 	mux.Handle("/api/", api)
 	// API routes - wrap with compression where beneficial
 	api.Handle("GET /api/conversations", compressionHandler(http.HandlerFunc(s.handleConversations)))
@@ -692,6 +694,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	api.HandleFunc("POST /api/hooks/end-of-turn/dismiss", s.handleDismissHookHealth)
 	api.HandleFunc("POST /api/activity", s.handleActivity)
 	api.HandleFunc("GET /api/customizations", s.handleListCustomizations)
+	api.HandleFunc("GET /api/edit-sites", s.handleEditSites)
 	api.HandleFunc("POST /api/conversation/{id}/customization", s.handleReportCustomization)
 	api.HandleFunc("POST /api/conversation/{id}/customization/restart", s.handleRestartCustomization)
 	api.HandleFunc("POST /api/conversation/{id}/customization/auto-restart/cancel", s.handleCancelAutoRestart)

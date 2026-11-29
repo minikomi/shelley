@@ -354,6 +354,7 @@
 
       <EmbedModal
         :is-open="embedModalOpen"
+        @open-conversation="openSiteConversation"
         @close="
           () => {
             embedModalOpen = false;
@@ -1329,6 +1330,20 @@ function selectConversation(conversation: Conversation) {
 async function troubleshootHook(status: HookHealthStatus) {
   const draft = await api.createDraft({ draft: hookDiagnosticPrompt(status) });
   navigateToConversationSlug(encodeURIComponent(draft.conversation_id));
+}
+
+function openSiteConversation(id: string, created: boolean) {
+  if (created) {
+    const listed = conversations.value.find((conversation) => conversation.conversation_id === id);
+    messageStore.setAgentWorking(id, listed?.working ?? true);
+  }
+  currentVm.value = null;
+  workspace.projectView.value = null;
+  viewedConversation.value = null;
+  currentConversationId.value = id;
+  drawerOpen.value = false;
+  embedModalOpen.value = false;
+  if (created) handleMessageSent(id);
 }
 
 // Picking a conversation (or the Assistant) in the drawer focuses the composer. The
