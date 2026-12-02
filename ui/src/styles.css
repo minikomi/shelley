@@ -4865,6 +4865,13 @@ diffs-container {
   white-space: pre-line;
 }
 
+.skill-picker-conflict {
+  flex: none;
+  max-height: 35%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .skill-mcp-parameters dt {
   display: flex;
   flex-wrap: wrap;

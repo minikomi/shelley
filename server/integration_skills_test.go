@@ -73,7 +73,7 @@ func TestDiscoverIntegrationSkills(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	got, err := discoverIntegrationSkills(t.Context(), httpc, logger, env, nil)
-	if err != nil || len(got) != 2 {
+	if err != nil || len(got) != 3 {
 		t.Fatalf("skills = %+v, err = %v", got, err)
 	}
 	if got[0].Name != "beta" || got[1].Name != "shared" {
@@ -86,6 +86,9 @@ func TestDiscoverIntegrationSkills(t *testing.T) {
 	if shared.Source != "https://z-personal.int.example.test/" || shared.Origin != "Integration" || shared.ActivationCommand() != "curl -s https://z-personal.int.example.test/" {
 		t.Fatalf("shared source metadata = %+v", shared)
 	}
+	if got[2].Name != "shared" || got[2].Source != "https://a-team.team.example.test/" {
+		t.Fatalf("team skill = %+v", got[2])
+	}
 
 	for _, unexpected := range []string{"ignored-near-match", "bad;touch-x", "ignored-type"} {
 		for _, request := range requested {
@@ -94,7 +97,7 @@ func TestDiscoverIntegrationSkills(t *testing.T) {
 			}
 		}
 	}
-	for _, warning := range []string{"malformed reflection entry", "malformed SKILL.md", "skill unavailable", "duplicate skill name"} {
+	for _, warning := range []string{"malformed reflection entry", "malformed SKILL.md", "skill unavailable"} {
 		if !strings.Contains(logs.String(), warning) {
 			t.Errorf("logs missing %q:\n%s", warning, logs.String())
 		}

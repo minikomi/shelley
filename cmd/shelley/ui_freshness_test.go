@@ -101,6 +101,7 @@ func isolatedCLIEnv(homeDir string) []string {
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, item := range os.Environ() {
 		if strings.HasPrefix(item, "HOME=") ||
+			strings.HasPrefix(item, "SHELLEY_CONVERSATION_ID=") ||
 			strings.HasPrefix(item, "XDG_CONFIG_HOME=") ||
 			strings.HasPrefix(item, "LISTEN_PID=") ||
 			strings.HasPrefix(item, "LISTEN_FDS=") {

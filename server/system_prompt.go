@@ -1152,7 +1152,7 @@ func exeDevDefaultPortIn(env exeenv.Environment) int {
 // skills.ListAllWithIntegrations for precedence rules. Skills with a `when:`
 // clause are filtered against env.
 func collectSkills(workingDir, gitRoot string, integrationSkills []skills.Skill, env skills.Env) []skills.Skill {
-	return skills.Filter(skills.ListAllWithIntegrations(workingDir, gitRoot, integrationSkills), env)
+	return skills.ListAllWithIntegrationsForEnv(workingDir, gitRoot, integrationSkills, env)
 }
 
 // resolveAndNormalize returns a canonical lowercase path for dedup.

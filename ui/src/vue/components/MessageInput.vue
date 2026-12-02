@@ -212,6 +212,10 @@
             <span v-else>↑↓ choose · Enter add · Esc close</span>
           </div>
           <div v-if="skillWarning" class="skill-picker-warning" role="status">{{ skillWarning }}</div>
+          <details v-for="conflict in skillConflicts" :key="conflict.warning" class="skill-picker-warning skill-picker-conflict">
+            <summary>Skill name conflict: {{ conflict.name }}</summary>
+            <div>{{ conflict.warning }}</div>
+          </details>
           <div v-if="skillLoading || skillError" class="file-completion-status" role="status">
             {{ skillError || "Loading skills…" }}
           </div>
@@ -233,6 +237,7 @@
                 :class="['slash-command-item', { selected: index === skillSelected }]"
                 role="option"
                 :aria-selected="index === skillSelected"
+                :aria-disabled="item.unavailable || undefined"
                 :aria-label="`${item.name}: ${item.description}`"
                 @mousedown.prevent
                 @mouseenter="skillSelected = index"
@@ -241,6 +246,7 @@
                 <span class="slash-command-name skill-picker-label">
                   <span class="truncate">{{ item.mcp_tool || item.name }}</span>
                   <span v-if="item.mcp_server" class="skill-mcp-badge">{{ item.mcp_server }}</span>
+                  <span v-if="item.unavailable" class="skill-mcp-badge">Unavailable</span>
                 </span>
                 <span v-if="mobileSkillPicker" class="skill-picker-description">{{ item.description }}</span>
                 <span v-if="mobileSkillPicker" class="skill-picker-add" aria-hidden="true">
@@ -253,6 +259,9 @@
               class="skill-picker-detail" aria-hidden="true">
               <div class="skill-picker-detail-name">{{ skillMatches[skillSelected].mcp_tool || skillMatches[skillSelected].name }}</div>
               <p>{{ skillMatches[skillSelected].description }}</p>
+              <div v-if="skillMatches[skillSelected].declared_name" class="skill-picker-source">
+                Declared name: {{ skillMatches[skillSelected].declared_name }}
+              </div>
               <template v-if="skillMatches[skillSelected].mcp_server">
                 <dl v-if="Object.keys(skillMatches[skillSelected].parameters?.properties || {}).length" class="skill-mcp-parameters">
                   <template v-for="(parameter, name) in skillMatches[skillSelected].parameters?.properties" :key="name">
@@ -1492,6 +1501,15 @@ const {
   session: () => completionSession.value,
   conversationId: () => props.conversationId ?? null,
   enabled: () => !isDisabled.value && !isShellMode.value,
+});
+const skillConflicts = computed(() => {
+  const groups = new Map<string, string>();
+  for (const skill of skillMatches.value) {
+    if (skill.warning && !groups.has(skill.warning)) {
+      groups.set(skill.warning, skill.declared_name || skill.name);
+    }
+  }
+  return Array.from(groups, ([warning, name]) => ({ warning, name }));
 });
 
 // Chosen skills are chips, not draft text. They live in memory for the

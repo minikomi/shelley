@@ -1,0 +1,131 @@
+{
+  "_README": "This file is managed by LazyCue (see shelley/lazycue). Do NOT edit by hand — it is the cached, machine-generated DSL for a self-healing browser test. To change behavior, edit the test description and re-run LazyCue.",
+  "description": "\"The input\" is the message input [data-testid=\"message-input\"]; \"the picker\" is the skill picker [data-testid=\"skill-picker\"]; its options are its [role=\"option\"] elements; \"the chip\" is [data-testid=\"skill-chip\"]. The catalog contains two selectable skills declared \"review\", named \"review\" and \"review-project\", plus an unavailable legacy entry. The first two share a warning naming both source paths. 1. Navigate to /c/skills. 2. Fill the input with \"/skills review\". 3. There should be exactly three options and exactly one \".skill-picker-conflict\". 4. Click its summary. The conflict details should contain both \"/first/SKILL.md\" and \"/second/SKILL.md\". 5. The last option has aria-disabled=\"true\". Click it; there should be no chip and the picker remains open. 6. Hover the second option; \".skill-picker-detail\" should contain \"/second/SKILL.md\" and \"Declared name: review\". 7. Click the second option. The chip should contain \"review-project\". 8. Fill the input with \"/skills review\". 9. Click the first option. There should be two chips, containing \"review-project\" and \"review\".",
+  "version": 1,
+  "steps": [
+    {
+      "action": "navigate",
+      "url": "/c/skills"
+    },
+    {
+      "action": "fill",
+      "selector": "[data-testid=\"message-input\"]",
+      "value": "/skills review"
+    },
+    {
+      "action": "wait_visible",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]"
+    },
+    {
+      "action": "assert_count",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]",
+      "count": 3
+    },
+    {
+      "action": "assert_count",
+      "selector": ".skill-picker-conflict",
+      "count": 1
+    },
+    {
+      "action": "click",
+      "selector": ".skill-picker-conflict summary"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": ".skill-picker-conflict",
+      "text": "/first/SKILL.md"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": ".skill-picker-conflict",
+      "text": "/second/SKILL.md"
+    },
+    {
+      "action": "assert_attribute",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]:last-child",
+      "attribute": "aria-disabled",
+      "value": "true"
+    },
+    {
+      "action": "eval",
+      "expression": "document.querySelector('[data-testid=\"skill-picker\"] [role=\"option\"]:last-child').click()"
+    },
+    {
+      "action": "assert_count",
+      "selector": "[data-testid=\"skill-chip\"]",
+      "count": 0
+    },
+    {
+      "action": "assert_visible",
+      "selector": "[data-testid=\"skill-picker\"]"
+    },
+    {
+      "action": "hover",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]:nth-child(2)"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": ".skill-picker-detail",
+      "text": "/second/SKILL.md"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": ".skill-picker-detail",
+      "text": "Declared name: review"
+    },
+    {
+      "action": "click",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]:nth-child(2)"
+    },
+    {
+      "action": "wait_visible",
+      "selector": "[data-testid=\"skill-chip\"]"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": "[data-testid=\"skill-chip\"]",
+      "text": "review-project"
+    },
+    {
+      "action": "fill",
+      "selector": "[data-testid=\"message-input\"]",
+      "value": "/skills review"
+    },
+    {
+      "action": "wait_visible",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]"
+    },
+    {
+      "action": "click",
+      "selector": "[data-testid=\"skill-picker\"] [role=\"option\"]:first-child"
+    },
+    {
+      "action": "wait_visible",
+      "selector": "[data-testid=\"skill-chip\"]"
+    },
+    {
+      "action": "assert_count",
+      "selector": "[data-testid=\"skill-chip\"]",
+      "count": 2
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": "[data-testid=\"skill-chip\"]:first-of-type",
+      "text": "review-project"
+    },
+    {
+      "action": "assert_text_contains",
+      "selector": "[data-testid=\"skill-chip\"]:last-of-type",
+      "text": "review"
+    }
+  ],
+  "metadata": {
+    "created_at": "2026-12-02T23:37:59.657480382Z",
+    "hostname": "exedevwork",
+    "model": "claude-sonnet-4-6",
+    "input_tokens": 338428,
+    "output_tokens": 4024,
+    "estimated_cost_usd": 0.24243555,
+    "mode": "generated"
+  }
+}

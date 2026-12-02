@@ -21,11 +21,14 @@ import (
 
 // SkillCatalogEntry deliberately excludes instruction bodies.
 type SkillCatalogEntry struct {
-	Name        string `json:"name" xml:"name"`
-	Description string `json:"description" xml:"description"`
-	Activate    string `json:"activate" xml:"activate"`
-	SourcePath  string `json:"source_path,omitempty" xml:"-"`
-	Origin      string `json:"origin,omitempty" xml:"-"`
+	Name         string `json:"name" xml:"name"`
+	DeclaredName string `json:"declared_name,omitempty" xml:"-"`
+	Warning      string `json:"warning,omitempty" xml:"-"`
+	Unavailable  bool   `json:"unavailable,omitempty" xml:"-"`
+	Description  string `json:"description" xml:"description"`
+	Activate     string `json:"activate" xml:"activate"`
+	SourcePath   string `json:"source_path,omitempty" xml:"-"`
+	Origin       string `json:"origin,omitempty" xml:"-"`
 }
 
 type SkillsResponse struct {
@@ -43,7 +46,7 @@ func skillCatalogEntry(skill skills.Skill) SkillCatalogEntry {
 	}
 	return SkillCatalogEntry{
 		Name: skill.Name, Description: skill.Description, Activate: skill.ActivationCommand(),
-		SourcePath: skill.SourceLocation(), Origin: origin,
+		SourcePath: skill.SourceLocation(), Origin: origin, DeclaredName: skill.DeclaredName, Warning: skill.Warning,
 	}
 }
 
@@ -153,7 +156,7 @@ func (s *Server) validateSelectedSkills(ctx context.Context, message, cwd, conve
 		if slices.Contains(valid, name) {
 			continue
 		}
-		if !slices.ContainsFunc(catalog, func(e SkillCatalogEntry) bool { return e.Name == name }) {
+		if !slices.ContainsFunc(catalog, func(e SkillCatalogEntry) bool { return e.Name == name && !e.Unavailable }) {
 			return nil, http.StatusBadRequest, fmt.Errorf("skill %q is not available in this conversation", name)
 		}
 		valid = append(valid, name)
@@ -195,16 +198,92 @@ func promptSkillCatalog(prompt generated.Message) ([]SkillCatalogEntry, error) {
 			return nil, fmt.Errorf("invalid system prompt metadata: %w", err)
 		}
 	}
+	used := make([]bool, len(display.Skills))
 	for i := range catalog {
-		for _, skill := range display.Skills {
-			if skill.Name == catalog[i].Name && skill.Activate == catalog[i].Activate {
-				catalog[i].SourcePath = skill.SourcePath
-				catalog[i].Origin = skill.Origin
-				break
+		var matches, described []int
+		for j, skill := range display.Skills {
+			if !used[j] && skill.Name == catalog[i].Name && skill.Activate == catalog[i].Activate {
+				matches = append(matches, j)
+				if skill.Description == catalog[i].Description {
+					described = append(described, j)
+				}
 			}
 		}
+		if len(described) == 1 {
+			matches = described
+		}
+		if len(matches) == 1 {
+			j := matches[0]
+			skill := display.Skills[j]
+			catalog[i].SourcePath = skill.SourcePath
+			catalog[i].Origin = skill.Origin
+			catalog[i].DeclaredName = skill.DeclaredName
+			catalog[i].Warning = skill.Warning
+			used[j] = true
+		}
 	}
-	return catalog, nil
+	return resolvePromptCatalog(catalog), nil
+}
+
+// Older prompts can contain repeated names without complete source metadata.
+func resolvePromptCatalog(catalog []SkillCatalogEntry) []SkillCatalogEntry {
+	counts := make(map[string]int)
+	unknownSource := make(map[string]bool)
+	for _, entry := range catalog {
+		counts[entry.Name]++
+		unknownSource[entry.Name] = unknownSource[entry.Name] || entry.SourcePath == ""
+	}
+	hasDuplicates := false
+	for _, count := range counts {
+		hasDuplicates = hasDuplicates || count > 1
+	}
+	if !hasDuplicates {
+		return catalog
+	}
+	input := make([]skills.Skill, 0, len(catalog))
+	original := make(map[string]SkillCatalogEntry)
+	ambiguous := make(map[string]bool)
+	for _, entry := range catalog {
+		if counts[entry.Name] > 1 && unknownSource[entry.Name] {
+			if !ambiguous[entry.Name] {
+				ambiguous[entry.Name] = true
+				entry.DeclaredName = entry.Name
+				entry.Warning = fmt.Sprintf("Multiple skills declare %q, but their sources cannot be identified from this conversation.", entry.Name)
+				entry.Unavailable = true
+				original[entry.Name+"\x00"+entry.Activate] = entry
+				input = append(input, skills.Skill{Name: entry.Name, Source: entry.Activate, Activate: entry.Activate})
+			}
+			continue
+		}
+		source := entry.SourcePath
+		if source == "" {
+			source = entry.Activate
+		}
+		key := entry.Name + "\x00" + source
+		if _, exists := original[key]; !exists {
+			original[key] = entry
+		}
+		skill := skills.Skill{Name: entry.Name, Source: source, Origin: entry.Origin, Activate: entry.Activate}
+		if entry.Origin == "File" {
+			skill.Path = source
+		}
+		input = append(input, skill)
+	}
+	resolved := skills.ResolveNames(input)
+	out := make([]SkillCatalogEntry, 0, len(resolved))
+	for _, skill := range resolved {
+		entry := original[skill.DeclaredName+"\x00"+skill.Source]
+		if counts[skill.DeclaredName] > 1 && skill.Warning != "" {
+			entry.Name = skill.Name
+			entry.DeclaredName = skill.DeclaredName
+			entry.Warning = skill.Warning
+			if entry.Activate == "shelley skill cat "+skill.DeclaredName {
+				entry.Activate = "shelley skill cat " + skill.Name
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func parsePromptSkills(prompt string) ([]SkillCatalogEntry, error) {
@@ -290,15 +369,11 @@ func parsePromptSkills(prompt string) ([]SkillCatalogEntry, error) {
 	if err := xml.Unmarshal([]byte(strings.Join(lines[catStart:catEnd+1], "\n")), &section); err != nil {
 		return nil, fmt.Errorf("invalid skills catalog: %w", err)
 	}
-	seen := make(map[string]bool)
 	for _, skill := range section.Skills {
 		if strings.TrimSpace(skill.Name) == "" || strings.TrimSpace(skill.Activate) == "" {
 			return nil, fmt.Errorf("skill must have a name and activation command")
 		}
-		if seen[skill.Name] {
-			return nil, fmt.Errorf("duplicate prompt skill %q", skill.Name)
-		}
-		seen[skill.Name] = true
+
 		catalog = append(catalog, skill)
 	}
 	return catalog, nil

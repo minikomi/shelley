@@ -123,6 +123,9 @@ export interface SkillDescriptor {
   name: string;
   description: string;
   activate: string;
+  declared_name?: string;
+  warning?: string;
+  unavailable?: boolean;
   source_path?: string;
   origin?: string;
   mcp_server?: string;

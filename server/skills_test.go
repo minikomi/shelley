@@ -322,6 +322,99 @@ func TestSelectedSkills(t *testing.T) {
 	}
 }
 
+func TestLegacyDuplicateSkillCatalog(t *testing.T) {
+	t.Parallel()
+	server, database, _ := newTestServer(t)
+	cwd := t.TempDir()
+	conversation, err := database.CreateConversation(t.Context(), nil, true, &cwd, nil, db.ConversationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := []skills.Skill{
+		{Name: "same", Description: "First.", Activate: "load first", Source: "/first/SKILL.md"},
+		{Name: "same", Description: "Second.", Activate: "load second", Source: "/second/SKILL.md"},
+	}
+	prompt := wrapSkillCatalog(skills.ToPromptXML(original))
+	_, err = database.CreateMessage(t.Context(), db.CreateMessageParams{
+		ConversationID: conversation.ConversationID, Type: db.MessageTypeSystem,
+		LLMData: llm.UserStringMessage(prompt), DisplayData: systemPromptDisplayData(claudetool.ToolSetConfig{}, original),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, response := skillsRequest(t, http.HandlerFunc(server.handleSkills), cwd, conversation.ConversationID)
+	if w.Code != http.StatusOK || len(response.Skills) != 2 {
+		t.Fatalf("status %d, catalog %+v", w.Code, response.Skills)
+	}
+	first, second := response.Skills[0], response.Skills[1]
+	if first.Name != "same" || first.Unavailable || second.Unavailable || !strings.HasPrefix(second.Name, "same-") ||
+		first.Warning == "" || first.Warning != second.Warning || second.DeclaredName != "same" ||
+		first.SourcePath != "/first/SKILL.md" || second.SourcePath != "/second/SKILL.md" || second.Activate != "load second" {
+		t.Fatalf("legacy catalog: %+v", response.Skills)
+	}
+	for _, tc := range []struct {
+		name string
+		want int
+	}{{first.Name, http.StatusOK}, {second.Name, http.StatusOK}} {
+		_, status, _ := server.validateSelectedSkills(t.Context(), "hello", cwd, conversation.ConversationID, []string{tc.name})
+		if status != tc.want {
+			t.Errorf("selection %q status %d, want %d", tc.name, status, tc.want)
+		}
+	}
+	unknown := resolvePromptCatalog([]SkillCatalogEntry{
+		{Name: "same", Activate: "load first"},
+		{Name: "same", Activate: "load second", SourcePath: "/second/SKILL.md"},
+		{Name: "other", Activate: "load other"},
+	})
+	if len(unknown) != 2 || !unknown[0].Unavailable || unknown[0].Warning == "" || unknown[1].Name != "other" {
+		t.Fatalf("partially identified catalog: %+v", unknown)
+	}
+	reordered := []skills.Skill{
+		{Name: "same", Description: "Second.", Source: "/second/SKILL.md", Origin: "File"},
+		{Name: "same", Description: "First.", Source: "/first/SKILL.md", Origin: "File"},
+	}
+	metadata := []skills.Skill{reordered[1], reordered[0]}
+	other, err := database.CreateConversation(t.Context(), nil, true, &cwd, nil, db.ConversationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.CreateMessage(t.Context(), db.CreateMessageParams{
+		ConversationID: other.ConversationID, Type: db.MessageTypeSystem,
+		LLMData:     llm.UserStringMessage(wrapSkillCatalog(skills.ToPromptXML(reordered))),
+		DisplayData: systemPromptDisplayData(claudetool.ToolSetConfig{}, metadata),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, response = skillsRequest(t, http.HandlerFunc(server.handleSkills), cwd, other.ConversationID)
+	if w.Code != http.StatusOK || len(response.Skills) != 2 {
+		t.Fatalf("reordered catalog status %d: %+v", w.Code, response.Skills)
+	}
+	first, second = response.Skills[0], response.Skills[1]
+	if first.SourcePath != "/second/SKILL.md" || second.SourcePath != "/first/SKILL.md" ||
+		second.Activate != "shelley skill cat "+second.Name || first.Unavailable || second.Unavailable {
+		t.Fatalf("reordered catalog: %+v", response.Skills)
+	}
+}
+
+func TestCollectSkillsFiltersBeforeResolvingNames(t *testing.T) {
+	t.Parallel()
+	integrations := []skills.Skill{
+		{Name: "filter-before-alias", When: "unknown-environment", Source: "https://hidden.example/", Origin: "Integration"},
+		{Name: "filter-before-alias", Source: "https://visible.example/", Origin: "Integration"},
+	}
+	got := collectSkills(t.TempDir(), "", integrations, skills.Env{})
+	for _, skill := range got {
+		if skill.Source == "https://visible.example/" {
+			if skill.Name != "filter-before-alias" || skill.Warning != "" {
+				t.Fatalf("visible skill displaced by hidden source: %+v", skill)
+			}
+			return
+		}
+	}
+	t.Fatal("visible skill missing")
+}
+
 func TestSkillsRoute(t *testing.T) {
 	t.Parallel()
 	server, _, _ := newTestServer(t)
@@ -371,7 +464,7 @@ func TestParsePromptSkills(t *testing.T) {
 		{"malformed final section", wrapped + "\n<skills>\n<available_skills>", 0, true},
 		{"missing activation", wrapSkillCatalog("<available_skills><skill><name>x</name></skill></available_skills>"), 0, true},
 		{"missing name", wrapSkillCatalog("<available_skills><skill><activate>x</activate></skill></available_skills>"), 0, true},
-		{"duplicate", wrapSkillCatalog(skills.ToPromptXML([]skills.Skill{{Name: "t", Activate: "x"}, {Name: "t", Activate: "x"}})), 0, true},
+		{"duplicate", wrapSkillCatalog(skills.ToPromptXML([]skills.Skill{{Name: "t", Activate: "x"}, {Name: "t", Activate: "x"}})), 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := parsePromptSkills(tc.prompt)

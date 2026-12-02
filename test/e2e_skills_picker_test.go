@@ -90,6 +90,21 @@ window.pickerPlacement = () => {
 
 const skillsPickerSetup = `"The input" is the message input [data-testid="message-input"]; "the picker" is the skill picker [data-testid="skill-picker"]; its options are its [role="option"] elements; "the chip" is [data-testid="skill-chip"]. `
 
+func TestE2ESkillsPickerCollision(t *testing.T) {
+	e2e(t, useful(0), skillsPickerSetup+`The catalog contains two selectable skills declared "review", named "review" and "review-project", plus an unavailable legacy entry. The first two share a warning naming both source paths. 1. Navigate to /c/skills. 2. Fill the input with "/skills review". 3. There should be exactly three options and exactly one ".skill-picker-conflict". 4. Click its summary. The conflict details should contain both "/first/SKILL.md" and "/second/SKILL.md". 5. The last option has aria-disabled="true". Click it; there should be no chip and the picker remains open. 6. Hover the second option; ".skill-picker-detail" should contain "/second/SKILL.md" and "Declared name: review". 7. Click the second option. The chip should contain "review-project". 8. Fill the input with "/skills review". 9. Click the first option. There should be two chips, containing "review-project" and "review".`, func(s *shelley) {
+		s.viewport(1280, 800)
+		skillsPicker(s)
+		warning := "Skill review has conflicting sources: /first/SKILL.md and /second/SKILL.md"
+		s.route("/api/skills", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"skills": []any{
+				map[string]any{"name": "review", "declared_name": "review", "description": "First", "source_path": "/first/SKILL.md", "warning": warning},
+				map[string]any{"name": "review-project", "declared_name": "review", "description": "Second", "source_path": "/second/SKILL.md", "warning": warning},
+				map[string]any{"name": "review-legacy", "description": "Ambiguous legacy", "unavailable": true},
+			}})
+		})
+	})
+}
+
 func TestE2ESkillsPickerLongMCPDetailsKeepPickerFixed(t *testing.T) {
 	e2e(t, useful(0), skillsPickerSetup+`On a wide screen, hovering long MCP tool details keeps the picker's height and position fixed. The page's one MCP server, web, has the tool "search" with a very long description ("Long MCP tool description. " repeated). window.pickerBox() returns the picker's bounding box as JSON. Perform the steps in order. 1. Navigate to /c/skills. 2. Fill the input with "/skills " (with the trailing space). 3. Exactly one option should contain "search". 4. Hover the option containing "draft-review". 5. Eval window.pickerBox(); its height must be exactly 420: eval JSON.parse(window.pickerBox()).height with expect "420". 6. Save the box: eval window.savedBox = window.pickerBox(). 7. Hover the option containing "search". 8. The picker's ".skill-picker-detail" should contain "Long MCP tool description.". 9. The box is unchanged: eval window.pickerBox() === window.savedBox with expect "true". 10. The detail overflows and scrolls: eval (() => { const el = document.querySelector('[data-testid="skill-picker"] .skill-picker-detail'); return el.scrollHeight > el.clientHeight; })() with expect "true". 11. Hover the option containing "draft-review" again. 12. The box is still unchanged: eval window.pickerBox() === window.savedBox with expect "true".`, func(s *shelley) {
 		s.viewport(1280, 800)

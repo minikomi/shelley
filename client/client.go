@@ -38,6 +38,15 @@ func defaultClientURL() string {
 	return "unix://" + cmp.Or(os.Getenv("SHELLEY_SOCKET"), DefaultSocketPath())
 }
 
+// RunningInstanceHTTPClient uses the transport exported to a conversation's shell.
+func RunningInstanceHTTPClient() (*http.Client, string, error) {
+	address := defaultClientURL()
+	if os.Getenv("SHELLEY_SOCKET") == "" && os.Getenv("SHELLEY_URL") != "" {
+		address = os.Getenv("SHELLEY_URL")
+	}
+	return (&clientConfig{serverURL: address}).newHTTPClient()
+}
+
 func parseClientURL(rawURL string) (scheme, address string, err error) {
 	if sockPath, ok := strings.CutPrefix(rawURL, "unix://"); ok {
 		if sockPath == "" {

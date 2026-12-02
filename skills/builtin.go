@@ -11,6 +11,12 @@ import (
 //go:embed builtin/*/SKILL.md
 var builtinFS embed.FS
 
+// ReadBuiltin opens a saved built-in source without rediscovering the cwd.
+func ReadBuiltin(name string) (string, error) {
+	b, err := builtinFS.ReadFile("builtin/" + name + "/SKILL.md")
+	return string(b), err
+}
+
 // BuiltinSkills returns all skills embedded in the binary.
 // These skills have Body set (inline content) and Path empty.
 func BuiltinSkills() []Skill {

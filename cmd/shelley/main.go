@@ -157,7 +157,7 @@ func runSkill(args []string) {
 			fmt.Fprintf(os.Stderr, "Usage: shelley skill cat SKILL_NAME\n")
 			os.Exit(1)
 		}
-		content, err := skills.FindByName(args[1], wd)
+		content, err := catSkill(wd, os.Getenv("SHELLEY_CONVERSATION_ID"), args[1])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -165,13 +165,9 @@ func runSkill(args []string) {
 		fmt.Print(content)
 
 	case "ls":
-		all := skills.ListAll(wd, "")
-		for _, s := range all {
-			desc := s.Description
-			if s.When != "" {
-				desc = "[when: " + s.When + "] " + desc
-			}
-			fmt.Printf("%s\t%s\n", s.Name, desc)
+		if err := listSkills(wd, os.Getenv("SHELLEY_CONVERSATION_ID"), os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
 		}
 
 	case "new":

@@ -4,6 +4,7 @@ package skills
 
 import (
 	"context"
+
 	"fmt"
 	"html"
 	"io"
@@ -11,7 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
+
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +29,9 @@ const (
 // Skill represents a parsed skill from a SKILL.md file.
 type Skill struct {
 	Name          string            `json:"name"`
+	DeclaredName  string            `json:"declared_name,omitempty"`
+	Warning       string            `json:"warning,omitempty"`
+	Scope         string            `json:"scope,omitempty"`
 	Description   string            `json:"description"`
 	License       string            `json:"license,omitempty"`
 	Compatibility string            `json:"compatibility,omitempty"`
@@ -57,7 +61,11 @@ func (s Skill) SourceLocation() string {
 	if s.Path != "" {
 		return s.Path
 	}
-	return "skills/builtin/" + s.Name + "/SKILL.md"
+	name := s.DeclaredName
+	if name == "" {
+		name = s.Name
+	}
+	return "skills/builtin/" + name + "/SKILL.md"
 }
 
 // Discover finds all skills in the given directories.
@@ -593,49 +601,88 @@ func DiscoverInTree(workingDir, gitRoot string) ([]Skill, map[string]bool) {
 	return skills, allNames
 }
 
-// ListAll returns all available filesystem and built-in skills, deduplicated by name.
+// ListAll returns all available filesystem and built-in skills.
 func ListAll(workingDir, gitRoot string) []Skill {
 	return ListAllWithIntegrations(workingDir, gitRoot, nil)
 }
 
 // ListAllWithIntegrations merges filesystem, integration-discovered, and
-// built-in skills. Filesystem claims win even when their SKILL.md is malformed
-// or empty, followed by integrations, then built-ins. Within each source,
-// first-seen wins.
+// built-in skills. Filesystem skills have precedence, followed by integrations
+// and built-ins. Invalid filesystem claims suppress the corresponding built-in.
 func ListAllWithIntegrations(workingDir, gitRoot string, integrationSkills []Skill) []Skill {
 	if gitRoot == "" {
 		gitRoot = findGitRoot(workingDir)
 	}
 	_, all, claimed := filesystemSkills(workingDir, gitRoot)
-	for _, s := range slices.Concat(integrationSkills, BuiltinSkills()) {
-		if !claimed[s.Name] {
+	return ResolveNames(mergeSkills(all, claimed, integrationSkills))
+}
+
+// ListAllWithIntegrationsForEnv filters skills before assigning advertised names.
+func ListAllWithIntegrationsForEnv(workingDir, gitRoot string, integrationSkills []Skill, env Env) []Skill {
+	if gitRoot == "" {
+		gitRoot = findGitRoot(workingDir)
+	}
+	_, all, claimed := filesystemSkills(workingDir, gitRoot)
+	return ResolveNames(Filter(mergeSkills(all, claimed, integrationSkills), env))
+}
+
+func mergeSkills(all []Skill, claimed map[string]bool, integrationSkills []Skill) []Skill {
+	valid := make(map[string]bool)
+	for _, s := range all {
+		if s.Path != "" {
+			valid[s.Name] = true
+		}
+	}
+	for _, s := range integrationSkills {
+		if !claimed[s.Name] || valid[s.Name] {
 			all = append(all, s)
-			claimed[s.Name] = true
+		}
+	}
+	for _, s := range BuiltinSkills() {
+		if (!claimed[s.Name] || valid[s.Name]) && !emptyConfigSkill(s.Name) {
+			all = append(all, s)
 		}
 	}
 	return all
 }
 
+func emptyConfigSkill(name string) bool {
+	for _, dir := range DefaultDirs() {
+		if path := findSkillMD(filepath.Join(dir, name)); path != "" {
+			if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // filesystemSkills returns the skill directories searched, the skills parsed
-// from them followed by those found in the project tree (deduplicated by
-// name, first-seen wins), and every name claimed by a filesystem SKILL.md.
+// from them followed by those found in the project tree, and every name
+// claimed by a filesystem SKILL.md.
 // Claims include empty or unparseable files: a filesystem SKILL.md, even an
 // empty one, takes precedence over a built-in skill of the same name, which
 // lets users suppress a built-in skill.
 func filesystemSkills(workingDir, gitRoot string) (dirs []string, found []Skill, claimed map[string]bool) {
 	dirs = append(DefaultDirs(), ProjectSkillsDirs(workingDir, gitRoot)...)
-	found = Discover(dirs)
+	found = Discover(DefaultDirs())
+	for i := range found {
+		found[i].Scope = "personal"
+	}
+	project := Discover(ProjectSkillsDirs(workingDir, gitRoot))
+	for i := range project {
+		project[i].Scope = "project"
+	}
+	found = append(found, project...)
 	claimed = dirSkillNames(dirs)
 	for _, s := range found {
 		claimed[s.Name] = true
 	}
 	treeSkills, treeNames := DiscoverInTree(workingDir, gitRoot)
-	for _, s := range treeSkills {
-		if !claimed[s.Name] {
-			found = append(found, s)
-			claimed[s.Name] = true
-		}
+	for i := range treeSkills {
+		treeSkills[i].Scope = "project"
 	}
+	found = append(found, treeSkills...)
 	maps.Copy(claimed, treeNames)
 	return dirs, found, claimed
 }
@@ -678,9 +725,15 @@ func matchWhen(when string, env Env) bool {
 // skill — this lets users delete built-in skills they don't want.
 func FindByName(name, workingDir string) (string, error) {
 	dirs, found, claimed := filesystemSkills(workingDir, findGitRoot(workingDir))
-	for _, s := range found {
+	for _, s := range ResolveNames(mergeSkills(found, claimed, nil)) {
 		if s.Name == name {
-			content, err := os.ReadFile(s.Path)
+			var content []byte
+			var err error
+			if s.Path != "" {
+				content, err = os.ReadFile(s.Path)
+			} else {
+				content, err = builtinFS.ReadFile("builtin/" + s.DeclaredName + "/SKILL.md")
+			}
 			if err != nil {
 				return "", fmt.Errorf("reading skill %q: %w", name, err)
 			}
@@ -705,17 +758,6 @@ func FindByName(name, workingDir string) (string, error) {
 			}
 		}
 		return "", fmt.Errorf("skill %q is disabled", name)
-	}
-
-	// Fall back to built-in skills.
-	for _, s := range BuiltinSkills() {
-		if s.Name == name {
-			data, err := builtinFS.ReadFile("builtin/" + name + "/SKILL.md")
-			if err != nil {
-				return "", fmt.Errorf("reading built-in skill %q: %w", name, err)
-			}
-			return string(data), nil
-		}
 	}
 
 	return "", fmt.Errorf("skill %q not found", name)

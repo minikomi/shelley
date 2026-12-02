@@ -104,8 +104,7 @@ func (c *integrationSkillCache) Skills(ctx context.Context) []skills.Skill {
 // discoverIntegrationSkills fetches the SKILL.md of every attached skill
 // integration. It fails only when the reflection listing cannot be fetched.
 // A skill that cannot be fetched or parsed (including because ctx ended) is
-// treated as if it still had its entry in previous, if any; duplicate skill
-// names are skipped.
+// treated as if it still had its entry in previous, if any.
 func discoverIntegrationSkills(ctx context.Context, httpc *http.Client, logger *slog.Logger, env exeenv.Environment, previous []skills.Skill) ([]skills.Skill, error) {
 	var response struct {
 		Integrations []integrationSkillEntry `json:"integrations"`
@@ -182,14 +181,13 @@ func discoverIntegrationSkills(ctx context.Context, httpc *http.Client, logger *
 			logger.Warn("Shelley skill integration discovery: skill unavailable; keeping previous", "integration", candidate.entry.Name, "url", candidate.root, "error", err)
 			skill = kept
 		}
-		if seen[skill.Name] {
-			logger.Warn("Shelley skill integration discovery: duplicate skill name; skipping", "skill", skill.Name, "integration", candidate.entry.Name, "url", candidate.root)
+		if seen[skill.Source] {
 			continue
 		}
-		seen[skill.Name] = true
+		seen[skill.Source] = true
 		discovered = append(discovered, skill)
 	}
-	sort.Slice(discovered, func(i, j int) bool { return discovered[i].Name < discovered[j].Name })
+	sort.SliceStable(discovered, func(i, j int) bool { return discovered[i].Name < discovered[j].Name })
 	return discovered, nil
 }
 
