@@ -34,13 +34,22 @@
 
   <Popover
     ref="phrasePopover"
+    :dismissable="false"
     :pt="{
-      root: { class: 'toc-popover phrase-link-popover', 'aria-label': 'Earlier matches' },
+      root: { class: 'toc-popover phrase-link-popover', 'aria-label': 'Jump to earlier mentions' },
       content: { class: 'toc-popover-content' },
     }"
+    @show="positionPhrasePopover"
+    @hide="stopWatchingPhrasePopover"
   >
-    <div class="toc-popover-header">
-      <span class="toc-popover-title">Jump to an earlier match</span>
+    <div ref="phrasePopoverHeader" class="toc-popover-header">
+      <span class="toc-popover-title">Jump to earlier mentions</span>
+      <button
+        type="button"
+        class="phrase-popover-close"
+        aria-label="Close earlier mentions"
+        @click="closePhrasePopover"
+      >×</button>
     </div>
     <div class="toc-popover-list">
       <a
@@ -274,7 +283,45 @@ async function closeContext(instant = false) {
 const activeId = ref<string | null>(null);
 const popoverRef = ref<InstanceType<typeof Popover> | null>(null);
 const phrasePopover = ref<InstanceType<typeof Popover> | null>(null);
+const phrasePopoverHeader = ref<HTMLElement | null>(null);
 const phraseMatches = ref<{ id: string; label: string }[]>([]);
+let phraseAnchor: HTMLAnchorElement | null = null;
+
+function positionPhrasePopover() {
+  const popup = phrasePopoverHeader.value?.closest<HTMLElement>(".phrase-link-popover");
+  if (!popup || !phraseAnchor) return;
+  document.addEventListener("click", dismissPhrasePopover, true);
+  const target = phraseAnchor.getBoundingClientRect();
+  const height = popup.offsetHeight;
+  const above = target.top - height - 6;
+  const below = target.bottom + 6;
+  if (above >= 8 || below + height <= window.innerHeight - 8) {
+    const top = window.scrollY + (above >= 8 ? above : below);
+    popup.style.setProperty("--phrase-popover-top", `${top}px`);
+    popup.classList.add("phrase-popover-positioned");
+  }
+  const bounds = popup.getBoundingClientRect();
+  const originX = Math.max(0, Math.min(bounds.width, target.left + target.width / 2 - bounds.left));
+  popup.style.setProperty("--phrase-popover-origin", `${originX}px ${bounds.top < target.top ? "bottom" : "top"}`);
+  popup.classList.add("phrase-popover-growing");
+}
+
+function stopWatchingPhrasePopover() {
+  document.removeEventListener("click", dismissPhrasePopover, true);
+}
+
+function dismissPhrasePopover(event: MouseEvent) {
+  if (!(event.target instanceof Node)) return;
+  const popup = phrasePopoverHeader.value?.closest(".phrase-link-popover");
+  if (!popup?.contains(event.target) && !phraseAnchor?.contains(event.target)) {
+    phrasePopover.value?.hide();
+  }
+}
+
+function closePhrasePopover() {
+  phrasePopover.value?.hide();
+  phraseAnchor?.focus({ preventScroll: true });
+}
 
 function openPhraseLinks(event: MouseEvent) {
   const anchor =
@@ -302,7 +349,8 @@ function openPhraseLinks(event: MouseEvent) {
     const snippet = message && extractMessageLabel(message, 100);
     return { id, label: snippet ? `${author}: ${snippet}` : `Earlier match ${index + 1}` };
   });
-  phrasePopover.value?.show(event, anchor);
+  phraseAnchor = anchor;
+  phrasePopover.value?.toggle(event, anchor);
 }
 
 function jumpToPhraseMatch(event: MouseEvent, fragment: string) {
@@ -1042,6 +1090,7 @@ window.addEventListener("hashchange", resolveFragmentWithRetry);
 window.addEventListener("shelley-chapters-updated", onChaptersUpdated);
 
 onUnmounted(() => {
+  stopWatchingPhrasePopover();
   cancelFragmentNavigation();
   detachScroll();
   window.removeEventListener("popstate", resolveFragmentWithRetry);
@@ -1051,8 +1100,37 @@ onUnmounted(() => {
 </script>
 
 <style>
-.toc-popover.phrase-link-popover.p-popover:not(.p-popover-flipped) {
+.toc-popover.phrase-link-popover.p-popover {
   transform: none;
+}
+.toc-popover.phrase-link-popover.phrase-popover-positioned {
+  margin-top: 0;
+  top: var(--phrase-popover-top) !important;
+}
+.phrase-link-popover.phrase-popover-growing {
+  transform-origin: var(--phrase-popover-origin) !important;
+  animation: phrase-popover-grow 140ms ease-out;
+}
+@keyframes phrase-popover-grow {
+  from { scale: 0.94 0.65; }
+  to { scale: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .phrase-link-popover.phrase-popover-growing { animation: none; }
+}
+.phrase-popover-close {
+  border: 0;
+  border-radius: 0.25rem;
+  padding: 0 0.375rem;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 1.125rem;
+  line-height: 1;
+}
+.phrase-popover-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .phrase-link-popover .toc-entry {
   text-decoration: none;

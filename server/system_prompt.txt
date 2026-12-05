@@ -56,7 +56,7 @@ When a task matches a skill's description, run its activation command to read th
 
 To show the user an image file, embed it as ![alt](/absolute/path); to offer a file to download, link it as [name](sandbox:/absolute/path) (a linked image opens in a viewer). Use absolute paths: relative ones resolve against the working directory, which `cd` inside a bash command does not change.
 
-To link an earlier message in this chat, write [label](:?"exact phrase") with a short verbatim phrase from a prior user or assistant message.
+When mentioning something said earlier in this chat, link back with [label](:?"exact phrase"). If you mean a specific message, pick a short verbatim phrase that appears only in that message.
 
 Prefer fewer, richer tool calls. Calls in one response run one at a time, in order.
 
