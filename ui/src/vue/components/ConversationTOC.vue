@@ -32,6 +32,29 @@
     </svg>
   </button>
 
+  <Popover
+    ref="phrasePopover"
+    :pt="{
+      root: { class: 'toc-popover phrase-link-popover', 'aria-label': 'Earlier matches' },
+      content: { class: 'toc-popover-content' },
+    }"
+  >
+    <div class="toc-popover-header">
+      <span class="toc-popover-title">Jump to an earlier match</span>
+    </div>
+    <div class="toc-popover-list">
+      <a
+        v-for="entry in phraseMatches"
+        :key="entry.id"
+        class="toc-entry"
+        :href="`/c/${encodeURIComponent(conversationId)}#${entry.id}`"
+        @click="jumpToPhraseMatch($event, entry.id)"
+      >
+        <span class="toc-entry-label">{{ entry.label }}</span>
+      </a>
+    </div>
+  </Popover>
+
   <Teleport to="body">
     <button
       v-if="open && drawerMode"
@@ -250,6 +273,52 @@ async function closeContext(instant = false) {
 }
 const activeId = ref<string | null>(null);
 const popoverRef = ref<InstanceType<typeof Popover> | null>(null);
+const phrasePopover = ref<InstanceType<typeof Popover> | null>(null);
+const phraseMatches = ref<{ id: string; label: string }[]>([]);
+
+function openPhraseLinks(event: MouseEvent) {
+  const anchor =
+    event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>(".message-agent .markdown-content a")
+      : null;
+  const href = anchor?.getAttribute("href") ?? "";
+  if (!anchor) return;
+  const sameChat = `/c/${encodeURIComponent(props.conversationId)}#`;
+  const fragment = href.slice(sameChat.length);
+  if (href.startsWith(sameChat) && /^m-[a-zA-Z0-9]{8}$/.test(fragment)) {
+    jumpToPhraseMatch(event, fragment);
+    return;
+  }
+  if (!/^#phrase-links(?:-m-[a-zA-Z0-9]{8}){2,8}$/.test(href)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const ids = href.slice("#phrase-links-".length).match(/m-[a-zA-Z0-9]{8}/g)!;
+  const messages = new Map(
+    props.messages.map((message) => [fragmentForMessage(message.message_id), message]),
+  );
+  phraseMatches.value = ids.map((id, index) => {
+    const message = messages.get(id);
+    const author = message?.type === "user" ? "You" : "Agent";
+    const snippet = message && extractMessageLabel(message, 100);
+    return { id, label: snippet ? `${author}: ${snippet}` : `Earlier match ${index + 1}` };
+  });
+  phrasePopover.value?.show(event, anchor);
+}
+
+function jumpToPhraseMatch(event: MouseEvent, fragment: string) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  phrasePopover.value?.hide();
+  const url = new URL(window.location.href);
+  url.searchParams.delete("message_id");
+  url.hash = fragment;
+  if (url.href !== window.location.href) history.pushState(history.state, "", url);
+  cancelFragmentNavigation();
+  resolveFragmentWithRetry();
+}
+
+defineExpose({ openPhraseLinks });
+
 function togglePopover(event: Event) {
   drawerMode.value = false;
   instantClose.value = false;
@@ -982,6 +1051,12 @@ onUnmounted(() => {
 </script>
 
 <style>
+.toc-popover.phrase-link-popover.p-popover:not(.p-popover-flipped) {
+  transform: none;
+}
+.phrase-link-popover .toc-entry {
+  text-decoration: none;
+}
 .toc-entry-chapter {
   margin-top: 8px;
   border-top: 1px solid var(--border);

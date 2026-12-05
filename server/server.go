@@ -1461,6 +1461,10 @@ func (s *Server) recordMessage(ctx context.Context, conversationID string, messa
 }
 
 func (s *Server) recordMessageWith(ctx context.Context, conversationID string, message llm.Message, messageID string, usage llm.Usage, otherUsage []llm.PurposedUsage, afterInsert func(context.Context, *generated.Queries) error) error {
+	message, err := s.freezePhraseLinks(ctx, conversationID, message)
+	if err != nil {
+		return err
+	}
 	params, err := s.buildCreateMessageParams(conversationID, message, usage, otherUsage)
 	if err != nil {
 		return err
