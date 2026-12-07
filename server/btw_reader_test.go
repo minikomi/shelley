@@ -979,7 +979,7 @@ func TestSubagentRunnerRejectsBtwReaderReuse(t *testing.T) {
 	if err != nil || row.Slug == nil {
 		t.Fatalf("reader row=%#v err=%v", row, err)
 	}
-	reusedID, _, err := (&db.SubagentDBAdapter{DB: database}).GetOrCreateSubagentConversation(
+	reusedID, _, _, err := (&db.SubagentDBAdapter{DB: database}).GetOrCreateSubagentWithStatus(
 		t.Context(), *row.Slug, parent.ConversationID, "",
 	)
 	if err != nil || reusedID != reader.ConversationID {

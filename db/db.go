@@ -312,8 +312,9 @@ type BtwParentPointer struct {
 
 type ConversationOptions struct {
 	// Kind identifies specialized child conversations. Empty is a normal chat.
-	Kind          string            `json:"kind,omitempty"`
-	ParentPointer *BtwParentPointer `json:"parent_pointer,omitempty"`
+	Kind            string            `json:"kind,omitempty"`
+	SubagentProfile string            `json:"subagent_profile,omitempty"`
+	ParentPointer   *BtwParentPointer `json:"parent_pointer,omitempty"`
 	// ToolOverrides maps tool name to "on" or "off". Tools not listed use their default.
 	ToolOverrides   map[string]string `json:"tool_overrides,omitempty"`
 	ToolsDefaultOff bool              `json:"tools_default_off,omitempty"`
@@ -2701,16 +2702,23 @@ type SubagentDBAdapter struct {
 	DB *DB
 }
 
-// GetOrCreateSubagentConversation implements claudetool.SubagentDB.
-// Returns the conversation ID and the actual slug used (may differ if a suffix was added).
-func (a *SubagentDBAdapter) GetOrCreateSubagentConversation(ctx context.Context, slug, parentID, cwd string) (string, string, error) {
+func (a *SubagentDBAdapter) FindSubagent(ctx context.Context, slug, parentID string) (string, error) {
+	conv, err := a.DB.GetConversationBySlugAndParent(ctx, slug, parentID)
+	if err != nil || conv == nil {
+		return "", err
+	}
+	return conv.ConversationID, nil
+}
+
+// GetOrCreateSubagentWithStatus implements claudetool.SubagentDB.
+func (a *SubagentDBAdapter) GetOrCreateSubagentWithStatus(ctx context.Context, slug, parentID, cwd string) (string, string, bool, error) {
 	// Try to find existing with exact slug
 	existing, err := a.DB.GetConversationBySlugAndParent(ctx, slug, parentID)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if existing != nil {
-		return existing.ConversationID, *existing.Slug, nil
+		return existing.ConversationID, *existing.Slug, false, nil
 	}
 
 	// Slugs are unique across all conversations, so pick a free variant.
@@ -2718,14 +2726,14 @@ func (a *SubagentDBAdapter) GetOrCreateSubagentConversation(ctx context.Context,
 		actualSlug := SlugCandidate(slug, attempt)
 		conv, err := a.DB.CreateSubagentConversation(ctx, actualSlug, parentID, &cwd)
 		if err == nil {
-			return conv.ConversationID, actualSlug, nil
+			return conv.ConversationID, actualSlug, true, nil
 		}
 		errLower := strings.ToLower(err.Error())
 		if !strings.Contains(errLower, "unique constraint") && !strings.Contains(errLower, "duplicate") {
-			return "", "", err
+			return "", "", false, err
 		}
 	}
-	return "", "", fmt.Errorf("failed to create unique subagent slug after %d attempts", SlugAttempts)
+	return "", "", false, fmt.Errorf("failed to create unique subagent slug after %d attempts", SlugAttempts)
 }
 
 // GetModels returns all models from the database

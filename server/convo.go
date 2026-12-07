@@ -2321,6 +2321,9 @@ func (cm *ConversationManager) renderSubagentSystemPrompt(ctx context.Context, o
 	if err != nil {
 		return renderedSystemPrompt{}, fmt.Errorf("failed to generate subagent system prompt: %w", err)
 	}
+	if opts.SubagentProfile != "" && opts.SystemPrompt != "" {
+		text += "\n\n" + opts.SystemPrompt
+	}
 	display, err := cm.systemPromptDisplayData(ctx, opts, promptSkills)
 	if err != nil {
 		return renderedSystemPrompt{}, err

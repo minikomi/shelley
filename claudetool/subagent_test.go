@@ -12,6 +12,7 @@ import (
 )
 
 type lockCheckingSubagentRunner struct {
+	mockSubagentRunner
 	tool *SubagentTool
 	slug string
 }
@@ -58,14 +59,18 @@ func newMockSubagentDB() *mockSubagentDB {
 	}
 }
 
-func (m *mockSubagentDB) GetOrCreateSubagentConversation(ctx context.Context, slug, parentID, cwd string) (string, string, error) {
+func (m *mockSubagentDB) FindSubagent(ctx context.Context, slug, parentID string) (string, error) {
+	return m.conversations[parentID+":"+slug], nil
+}
+
+func (m *mockSubagentDB) GetOrCreateSubagentWithStatus(ctx context.Context, slug, parentID, cwd string) (string, string, bool, error) {
 	key := parentID + ":" + slug
 	if id, ok := m.conversations[key]; ok {
-		return id, slug, nil
+		return id, slug, false, nil
 	}
 	id := "subagent-" + slug
 	m.conversations[key] = id
-	return id, slug, nil
+	return id, slug, true, nil
 }
 
 // mockSubagentRunner implements SubagentRunner for testing.
@@ -74,6 +79,16 @@ type mockSubagentRunner struct {
 	err           error
 	lastModelID   string // Capture for assertions
 	lastReasoning string // Capture for assertions
+}
+
+func (m *mockSubagentRunner) SubagentProfiles(context.Context) ([]SubagentProfile, error) {
+	return nil, nil
+}
+func (m *mockSubagentRunner) ValidateSubagentProfile(context.Context, string, string) error {
+	return nil
+}
+func (m *mockSubagentRunner) ConfigureSubagent(context.Context, string, string, bool, bool, map[string]string) (string, string, bool, error) {
+	return "", "", false, nil
 }
 
 func (m *mockSubagentRunner) RunSubagent(ctx context.Context, conversationID, prompt, modelID, reasoning string) (string, error) {

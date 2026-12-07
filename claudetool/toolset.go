@@ -329,6 +329,8 @@ func NewToolSet(ctx context.Context, cfg ToolSetConfig) *ToolSet {
 			Runner:               cfg.SubagentRunner,
 			AvailableModels:      availableModels,
 			ParentReasoning:      cfg.ReasoningLevel,
+			ToolsDefaultOff:      cfg.DisableAllTools,
+			ToolOverrides:        cfg.ToolOverrides,
 			DBPath:               cfg.DBPath,
 		}
 		tools = append(tools, subagentTool.Tool())

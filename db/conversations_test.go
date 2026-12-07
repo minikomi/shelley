@@ -1769,7 +1769,7 @@ func TestGetOrCreateSubagentConversationPreservesToolSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, slug, err := adapter.GetOrCreateSubagentConversation(ctx, "helper", parent.ConversationID, "/tmp")
+	id, slug, _, err := adapter.GetOrCreateSubagentWithStatus(ctx, "helper", parent.ConversationID, "/tmp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1790,7 +1790,7 @@ func TestGetOrCreateSubagentConversationPreservesToolSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		reused, _, err := adapter.GetOrCreateSubagentConversation(ctx, slug, parent.ConversationID, "/tmp")
+		reused, _, _, err := adapter.GetOrCreateSubagentWithStatus(ctx, slug, parent.ConversationID, "/tmp")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1805,7 +1805,7 @@ func TestGetOrCreateSubagentConversationPreservesToolSettings(t *testing.T) {
 			t.Fatalf("edited=%v: child options = %+v, want %+v", edited, got, want)
 		}
 	}
-	fresh, _, err := adapter.GetOrCreateSubagentConversation(ctx, "fresh", parent.ConversationID, "/tmp")
+	fresh, _, _, err := adapter.GetOrCreateSubagentWithStatus(ctx, "fresh", parent.ConversationID, "/tmp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1842,14 +1842,14 @@ func TestGetOrCreateSubagentConversationCrowdedSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, slug, err := adapter.GetOrCreateSubagentConversation(ctx, "review", parent.ConversationID, "/tmp")
+	id, slug, _, err := adapter.GetOrCreateSubagentWithStatus(ctx, "review", parent.ConversationID, "/tmp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if taken[slug] || !strings.HasPrefix(slug, "review-") {
 		t.Fatalf("slug = %q, want a new review-<suffix>", slug)
 	}
-	again, _, err := adapter.GetOrCreateSubagentConversation(ctx, slug, parent.ConversationID, "/tmp")
+	again, _, _, err := adapter.GetOrCreateSubagentWithStatus(ctx, slug, parent.ConversationID, "/tmp")
 	if err != nil || again != id {
 		t.Fatalf("reuse %q: got %q, %v; want %q", slug, again, err, id)
 	}
