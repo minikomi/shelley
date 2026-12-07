@@ -143,12 +143,14 @@ func (cm *ConversationManager) prepareProfileTurn(ctx context.Context, message l
 		cm.mu.Lock()
 		cfg.WorkingDir = cm.cwd
 		cm.mu.Unlock()
-		tools := claudetool.NewToolSet(ctx, cfg)
-		defer tools.Cleanup()
 		defs, err := cm.server.profileExecutableTools(ctx, profile.Name)
 		if err != nil {
 			return err
 		}
+		defs = permittedExecutableTools(defs, roleTopLevel, opts)
+		cfg.ParentExecutableTools = executableToolNames(defs)
+		tools := claudetool.NewToolSet(ctx, cfg)
+		defer tools.Cleanup()
 		if err := tools.AddExecutableTools(defs, cfg.Secrets); err != nil {
 			return fmt.Errorf("profile executable tools: %w", err)
 		}

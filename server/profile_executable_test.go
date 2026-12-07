@@ -32,18 +32,30 @@ printf '%s' '{"name":"preview_tool","description":"Preview","input_schema":{"typ
 	if err := json.Unmarshal([]byte(response), &descriptor); err != nil || descriptor.Name != "preview_tool" {
 		t.Fatalf("unexpected response %q: %v", response, err)
 	}
-	if got := strings.TrimSpace(e.want(200, "GET", "/api/executable-tools", "")); got != "[]" {
-		t.Fatalf("preview wrote registry: %s", got)
+	if got := e.executableRegistry(); len(got.Tools) != 0 {
+		t.Fatalf("preview wrote registry: %+v", got)
 	}
 	e.want(400, "POST", "/api/executable-tools/describe", `{"path":"relative"}`)
 	e.want(400, "POST", "/api/executable-tools/describe", `{"path":"/bin/cat","args":[]}`)
 	e.want(400, "PUT", "/api/executable-tools", `[{"name":"preview_tool","description":"Existing","input_schema":{"type":"object"},"path":"/bin/cat"}]`)
 	e.want(400, "PUT", "/api/executable-tools", `{"keep":[],"receipts":["forged"]}`)
-	save, _ := json.Marshal(map[string]any{"keep": []string{}, "receipts": []string{descriptor.Receipt}})
-	e.want(200, "PUT", "/api/executable-tools", string(save))
+	revision := e.executableRegistry().Revision
+	e.want(400, "PUT", "/api/executable-tools", fmt.Sprintf(`{"base_revision":%q,"keep":[],"receipts":["forged"]}`, revision))
+	e.saveExecutableReceipts(nil, []string{descriptor.Receipt})
 	e.want(400, "POST", "/api/executable-tools/describe", string(body))
-	e.want(200, "PUT", "/api/executable-tools", `{"keep":["preview_tool"],"receipts":[]}`)
-	e.want(400, "PUT", "/api/executable-tools", `{"keep":["missing"],"receipts":[]}`)
+	e.saveExecutableReceipts([]string{"preview_tool"}, nil)
+	e.want(400, "PUT", "/api/executable-tools", fmt.Sprintf(`{"base_revision":%q,"keep":["missing"],"receipts":[]}`, e.executableRegistry().Revision))
+}
+
+func (e *profileEnv) executableRegistry() (result struct {
+	Tools    []claudetool.ExecutableTool `json:"tools"`
+	Revision string                      `json:"revision"`
+}) {
+	e.t.Helper()
+	if err := json.Unmarshal([]byte(e.want(200, "GET", "/api/executable-tools", "")), &result); err != nil {
+		e.t.Fatal(err)
+	}
+	return
 }
 
 func (e *profileEnv) executableReceipt(name, schema string) string {
@@ -66,8 +78,21 @@ func (e *profileEnv) executableReceipt(name, schema string) string {
 
 func (e *profileEnv) saveExecutableReceipts(keep, receipts []string) {
 	e.t.Helper()
-	body, _ := json.Marshal(map[string]any{"keep": keep, "receipts": receipts})
+	body, _ := json.Marshal(map[string]any{"base_revision": e.executableRegistry().Revision, "keep": keep, "receipts": receipts})
 	e.want(200, "PUT", "/api/executable-tools", string(body))
+}
+
+func TestExecutableRegistryRejectsStaleSave(t *testing.T) {
+	e := newProfileEnv(t)
+	stale := e.executableRegistry().Revision
+	receipt := e.executableReceipt("new_tool", `{"type":"object"}`)
+	e.saveExecutableReceipts(nil, []string{receipt})
+	e.want(201, "POST", "/api/profiles", `{"name":"Reader","enabled_executable_tools":["new_tool"]}`)
+	e.want(409, "PUT", "/api/executable-tools", fmt.Sprintf(`{"base_revision":%q,"keep":[],"receipts":[]}`, stale))
+	registry := e.executableRegistry()
+	if len(registry.Tools) != 1 || registry.Tools[0].Name != "new_tool" || len(e.profiles()["Reader"].EnabledExecutableTools) != 1 {
+		t.Fatalf("stale save changed registry or grants: %+v", registry)
+	}
 }
 
 func TestExecutableLegacyArgumentsFailClosed(t *testing.T) {
@@ -218,4 +243,65 @@ func TestProfileExecutableStaleCall(t *testing.T) {
 	if out := tools[0].Run(t.Context(), json.RawMessage(`{}`)); out.Error == nil {
 		t.Fatal("revoked tool ran")
 	}
+}
+
+func TestExecutableRefreshRequiresSave(t *testing.T) {
+	e := newProfileEnv(t)
+	path := filepath.Join(t.TempDir(), "tool")
+	write := func(name, description string) {
+		t.Helper()
+		descriptor, _ := json.Marshal(map[string]any{"name": name, "description": description, "input_schema": map[string]any{"type": "object"}})
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s' '"+string(descriptor)+"'\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("refresh_tool", "before")
+	body, _ := json.Marshal(map[string]string{"path": path})
+	var preview struct {
+		Receipt     string `json:"receipt"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal([]byte(e.want(200, "POST", "/api/executable-tools/describe", string(body))), &preview); err != nil {
+		t.Fatal(err)
+	}
+	e.saveExecutableReceipts(nil, []string{preview.Receipt})
+	e.want(201, "POST", "/api/profiles", `{"name":"RefreshProfile","enabled_executable_tools":["refresh_tool"]}`)
+	approved, err := e.srv.profileExecutableTools(t.Context(), "RefreshProfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := claudetool.NewExecutableTools(approved, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.guardExecutableTools(tools, "RefreshProfile", approved)
+	write("refresh_tool", "after")
+	defs, err := e.srv.executableTools(t.Context())
+	if err != nil || defs[0].Description != "before" {
+		t.Fatalf("approved tool changed: %+v %v", defs, err)
+	}
+	response := e.want(200, "POST", "/api/executable-tools/refresh", `{"name":"refresh_tool"}`)
+	if err := json.Unmarshal([]byte(response), &preview); err != nil || preview.Description != "after" || preview.Receipt == "" {
+		t.Fatalf("bad preview: %s %v", response, err)
+	}
+	defs, _ = e.srv.executableTools(t.Context())
+	if defs[0].Description != "before" {
+		t.Fatal("preview wrote registry")
+	}
+	stale := preview.Receipt
+	e.saveExecutableReceipts(nil, []string{preview.Receipt})
+	defs, _ = e.srv.executableTools(t.Context())
+	if defs[0].Description != "after" || defs[0].Path != path {
+		t.Fatalf("bad saved tool: %+v", defs)
+	}
+	if len(e.profiles()["RefreshProfile"].EnabledExecutableTools) != 1 {
+		t.Fatal("refresh removed grant")
+	}
+	if out := tools[0].Run(t.Context(), json.RawMessage(`{}`)); out.Error == nil || !strings.Contains(out.Error.Error(), "definition has changed") {
+		t.Fatalf("stale tool call did not report definition change: %v", out.Error)
+	}
+	save, _ := json.Marshal(map[string]any{"base_revision": e.executableRegistry().Revision, "keep": []string{}, "receipts": []string{stale}})
+	e.want(400, "PUT", "/api/executable-tools", string(save))
+	write("other_name", "changed")
+	e.want(400, "POST", "/api/executable-tools/refresh", `{"name":"refresh_tool"}`)
 }

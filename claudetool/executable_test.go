@@ -107,7 +107,9 @@ func TestExecutableValidation(t *testing.T) {
 }
 
 func TestExecutableRun(t *testing.T) {
-	d := executableFixture(t, `printf '%s\n' "$#"; cat; printf 'warning' >&2`)
+	t.Setenv("SHELLEY_TEST_PROVIDER_SECRET", "private")
+	d := executableFixture(t, `test -z "${SHELLEY_TEST_PROVIDER_SECRET+x}" || exit 1
+printf '%s\n' "$#"; cat; printf 'warning' >&2`)
 	tools, err := NewExecutableTools([]ExecutableTool{d}, func() string { return filepath.Dir(d.Path) })
 	if err != nil {
 		t.Fatal(err)

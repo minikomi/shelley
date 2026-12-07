@@ -794,6 +794,7 @@ class ApiService {
   async listDirectory(
     path?: string,
     conversationId?: string,
+    executablesOnly = false,
   ): Promise<{
     path: string;
     parent: string;
@@ -808,6 +809,7 @@ class ApiService {
     error?: string;
   }> {
     const params = machineParams(conversationId, path ? { path } : {});
+    if (executablesOnly) params.set("executables_only", "true");
     return apiJSON(`/api/list-directory?${params}`, "Failed to list directory");
   }
 
@@ -1585,17 +1587,21 @@ export const mcpServersApi = {
 };
 
 export const executableToolsApi = {
-  async refresh(name: string): Promise<import("../types").ExecutableTool> {
+  async refresh(
+    name: string,
+  ): Promise<
+    Pick<import("../types").ExecutableTool, "name" | "description" | "input_schema"> & {
+      receipt: string;
+    }
+  > {
     return apiJSON("/api/executable-tools/refresh", "Failed to refresh executable", "POST", {
       name,
     });
   },
-  async list(): Promise<import("../types").ExecutableTool[]> {
+  async list(): Promise<{ tools: import("../types").ExecutableTool[]; revision: string }> {
     return apiJSON("/api/executable-tools", "Failed to load executable tools");
   },
-  async describe(
-    path: string,
-  ): Promise<
+  async describe(path: string): Promise<
     Pick<import("../types").ExecutableTool, "name" | "description" | "input_schema"> & {
       receipt: string;
     }
@@ -1604,7 +1610,7 @@ export const executableToolsApi = {
       path,
     });
   },
-  async save(tools: { keep: string[]; receipts: string[] }): Promise<void> {
+  async save(tools: { base_revision: string; keep: string[]; receipts: string[] }): Promise<void> {
     await apiFetch(
       "/api/executable-tools",
       "Failed to save executable tools",

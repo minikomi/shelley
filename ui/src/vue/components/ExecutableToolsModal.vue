@@ -1,63 +1,56 @@
 <template>
-  <Modal :is-open="isOpen" title="Executable tools" class-name="modal-wide" @close="emit('close')">
-    <div class="registry-toolbar">
-      <span class="profiles-hint">Enable registered tools in a profile.</span>
-      <Button size="small" severity="secondary" label="+ Add executable" @click="add" />
+  <Modal :is-open="isOpen" title="Executable tools" class-name="modal-xwide" @close="emit('close')">
+    <template #title-right><div class="models-header-actions">
+      <Button size="small" label="+ Add executable" :disabled="loading || loadFailed || busy" @click="picking = true" />
+    </div></template>
+    <div class="models-modal" :class="{ 'models-modal-list': tools.length }">
+    <div v-if="!loading && !tools.length && !loadFailed" class="models-empty">
+      <p>{{ registered.length ? "All tools marked for removal." : "No executable tools." }}</p>
+      <p class="models-empty-hint">{{ registered.length ? "Save to remove them, or cancel to keep them." : "Add a trusted program, then enable it in a profile." }}</p>
     </div>
-    <p v-if="!loading && !tools.length && !loadFailed" class="profiles-hint">No executables registered.</p>
-    <details v-for="(tool, index) in tools" :key="tool.id" class="registry-row" :open="tool.isNew">
-      <summary><strong>{{ tool.descriptor?.name || "New executable" }}</strong>
-        <span v-if="tool.isNew" class="profiles-hint">Unsaved</span>
-        <small v-else>{{ tool.descriptor?.description }}</small>
-      </summary>
-      <div class="registry-body">
-      <template v-if="tool.isNew">
-        <label :for="`exec-path-${tool.id}`">Path on the Shelley host</label>
-        <div class="registry-path-picker">
-          <input :id="`exec-path-${tool.id}`" v-model="tool.path" class="profiles-name" placeholder="Paste a path or browse…" spellcheck="false" @input="invalidate(tool)" />
-          <Button size="small" severity="secondary" label="Browse…" @click="picker = tool" />
-        </div>
-        <Button size="small" label="Run --describe" :loading="tool.discovering"
-          :disabled="!tool.path.trim() || tool.discovering" @click="describe(tool)" />
-        <small class="profiles-hint">Runs the program. Only use a path you trust.</small>
+    <DataTable v-if="tools.length" :value="tools" data-key="id" size="small" scrollable scroll-height="flex" :dt="modelsTableDt" class="models-datatable exec-list">
+      <Column header="Name"><template #body="{ data }"><span class="models-cell-name">{{ data.descriptor?.name || 'New executable' }}</span>
 
-      </template>
-      <template v-else>
-        <code class="registry-path">{{ tool.path }}</code>
-        <Button size="small" severity="secondary" label="Refresh" :loading="tool.discovering"
-          :disabled="tool.discovering || busy" @click="refresh(tool)" />
-        <small v-if="tool.refreshed" role="status">Refreshed</small>
-      </template>
-      <p v-if="tool.describeError" class="profiles-error" role="alert">{{ tool.describeError }}</p>
-      <template v-if="tool.descriptor">
-        <p v-if="tool.isNew">{{ tool.descriptor.description }}</p>
-        <div class="registry-schema">
-          <small class="profiles-hint">Input schema</small>
-          <HighlightedCode tag="pre" language="json" :source="JSON.stringify(tool.descriptor.input_schema, null, 2)" />
-        </div>
-      </template>
-      <Button text size="small" :severity="tool.isNew ? 'secondary' : 'danger'" :label="tool.isNew ? 'Discard draft' : 'Remove tool'" @click="tools.splice(index, 1)" />
-      </div>
-    </details>
+      </template></Column>
+      <Column header="Path"><template #body="{ data }"><code class="wrap-cell">{{ data.path }}</code></template></Column>
+      <Column header="Used by"><template #body="{ data }"><span :title="usage[data.saved.name]?.join(', ')">{{ usage[data.saved.name]?.length || 0 }} {{ usage[data.saved.name]?.length === 1 ? 'profile' : 'profiles' }}</span></template></Column>
+      <Column header="Description"><template #body="{ data }"><div class="wrap-cell">{{ data.descriptor?.description }}</div></template></Column>
+      <Column class="models-col-actions" frozen align-frozen="right"><template #header><span class="sr-only">Actions</span></template><template #body="{ data }"><div class="models-cell-actions">
+        <template v-if="deleting === data.id"><Button size="small" severity="danger" label="Delete" @click="remove(data)" /><Button size="small" text label="Cancel" @click="deleting = null" /></template>
+        <template v-else><Button size="small" text label="Details" @click="detail = { ...data }" /><Button class="btn-icon btn-danger" text severity="danger" :aria-label="`Delete ${data.descriptor?.name || 'draft'}`" @click="deleting = data.id"><i class="pi pi-trash" /></Button></template>
+      </div></template></Column>
+    </DataTable>
     <p v-if="error" class="profiles-error" role="alert">{{ error }}</p>
-    <template #footer>
-      <Button severity="secondary" label="Cancel" @click="emit('close')" />
-      <Button label="Save" :loading="busy"
-        :disabled="loading || loadFailed || tools.some((tool) => tool.discovering || (tool.isNew && !tool.receipt))"
-        @click="save" />
-    </template>
+    </div>
   </Modal>
-  <FileFinderModal v-if="picker" :is-open="true" title="Choose a host executable"
-    :initial-dir="picker.path.startsWith('/') ? picker.path.slice(0, picker.path.lastIndexOf('/')) || '/' : '/opt/shelley-tools'"
-    @select="pickPath" @close="picker = null" />
+  <Modal :is-open="!!detail" :title="detail?.descriptor?.name || 'Add executable'" class-name="modal-wide" @close="closeDetail">
+    <template #title-right><Button v-if="detail?.saved" size="small" severity="secondary" label="Refresh" :loading="detail.discovering" :disabled="busy || detail.discovering" @click="refresh(detail)" /></template>
+    <template v-if="detail"><code class="registry-path">{{ detail.path }}</code>
+      <p v-if="detail.discovering" role="status">Reading tool details…</p>
+      <p v-if="detail.describeError || error" class="models-error" role="alert">{{ detail.describeError || error }}</p>
+      <p v-if="detail.refreshed && !detail.receipt">Up to date.</p>
+      <template v-if="detail.descriptor">
+        <p v-if="detail.receipt && detail.saved && detail.saved.description !== detail.descriptor.description">Current: {{ detail.saved.description }}</p>
+        <p>{{ detail.descriptor.description }}</p>
+        <div v-if="detail.receipt && detail.saved && schemaText(detail.saved) !== schemaText(detail.descriptor)"><small>Current input schema</small><HighlightedCode class="schema-code" tag="pre" language="json" :source="schemaText(detail.saved)" /></div>
+        <small>{{ detail.receipt && detail.saved ? 'Proposed input schema' : 'Input schema' }}</small><HighlightedCode class="schema-code" tag="pre" language="json" :source="schemaText(detail.descriptor)" />
+      </template>
+    </template>
+    <template #footer><Button text severity="secondary" :label="detail?.isNew || detail?.receipt ? 'Cancel' : 'Close'" @click="closeDetail" /><Button v-if="detail?.receipt" label="Save" :loading="busy" @click="persist()" /></template>
+  </Modal>
+  <DirectoryPickerModal v-if="picking" :is-open="true" executables-only
+    :initial-path="lastDirectory" @select="pickPath" @close="picking = false" />
 </template>
 <script setup lang="ts">
 import { ref, watch } from "vue";
+import DataTable from "primevue/datatable";
+import Column from "primevue/column";
+import { modelsTableDt } from "./modelsTableDt";
 import Button from "primevue/button";
 import Modal from "./Modal.vue";
 import HighlightedCode from "./HighlightedCode.vue";
-import FileFinderModal from "./FileFinderModal.vue";
-import { executableToolsApi } from "../../services/api";
+import DirectoryPickerModal from "./DirectoryPickerModal.vue";
+import { ApiError, executableToolsApi, profilesApi } from "../../services/api";
 import type { ExecutableTool } from "../../types";
 
 const props = defineProps<{ isOpen: boolean }>();
@@ -67,6 +60,7 @@ type Draft = {
   id: number;
   path: string;
   descriptor: Descriptor | null;
+  saved?: Descriptor;
   receipt: string;
   isNew: boolean;
   discovering: boolean;
@@ -74,13 +68,25 @@ type Draft = {
   refreshed?: boolean;
 };
 const tools = ref<Draft[]>([]);
-const picker = ref<Draft | null>(null);
+const registered = ref<ExecutableTool[]>([]);
+const usage = ref<Record<string, string[]>>(Object.create(null));
+const revision = ref("");
+const picking = ref(false);
+const lastDirectory = ref<string>();
 function pickPath(path: string) {
-  if (!picker.value) return;
-  picker.value.path = path;
-  invalidate(picker.value);
-  picker.value = null;
+  picking.value = false;
+  lastDirectory.value = path.slice(0, path.lastIndexOf("/")) || "/";
+  const current = tools.value.find(row => row.path === path);
+  if (current) { reviewRefresh(current); return; }
+  const draft = ref<Draft>({ id: nextId++, path, descriptor: null, receipt: "", isNew: true, discovering: false, describeError: "" });
+  detail.value = draft.value;
+  void describe(draft.value);
 }
+const detail = ref<Draft | null>(null);
+const deleting = ref<number | null>(null);
+function reviewRefresh(row: Draft) { detail.value = { ...row }; void refresh(detail.value); }
+function closeDetail() { if (!busy.value) { detail.value = null; error.value = ""; } }
+function remove(row: Draft) { void persist(row); }
 const error = ref("");
 const busy = ref(false);
 const loading = ref(false);
@@ -88,36 +94,48 @@ const loadFailed = ref(false);
 let nextId = 0;
 watch(() => props.isOpen, async (open) => {
   if (!open) return;
+  await load();
+});
+async function load() {
   error.value = "";
   loading.value = true;
   loadFailed.value = false;
   try {
-    tools.value = (await executableToolsApi.list()).map((tool) => ({
-      id: nextId++, path: tool.path, descriptor: tool, receipt: "", isNew: false,
+    const [snapshot, profiles] = await Promise.all([executableToolsApi.list(), profilesApi.list()]);
+    const byTool: Record<string, string[]> = Object.create(null);
+    for (const profile of profiles) for (const name of profile.enabled_executable_tools ?? []) (byTool[name] ??= []).push(profile.name);
+    usage.value = byTool;
+    registered.value = snapshot.tools;
+    revision.value = snapshot.revision;
+    tools.value = registered.value.map((tool) => ({
+      id: nextId++, path: tool.path, descriptor: tool, saved: tool, receipt: "", isNew: false,
       discovering: false, describeError: "",
     }));
+    const path = tools.value[0]?.path;
+    if (!lastDirectory.value && path) lastDirectory.value = path.slice(0, path.lastIndexOf("/")) || "/";
   } catch (err) {
     error.value = String(err);
     loadFailed.value = true;
   } finally {
     loading.value = false;
   }
-});
-function add() {
-  tools.value.push({ id: nextId++, path: "", descriptor: null, receipt: "", isNew: true, discovering: false, describeError: "" });
 }
+
 function invalidate(tool: Draft) {
   tool.receipt = "";
   tool.descriptor = null;
   tool.describeError = "";
 }
+function schemaText(d: Descriptor) { return JSON.stringify(d.input_schema, null, 2); }
 async function refresh(tool: Draft) {
-  if (!tool.descriptor || tool.discovering) return;
+  if (!tool.saved || tool.discovering) return;
   tool.discovering = true;
   tool.refreshed = false;
   tool.describeError = "";
   try {
-    tool.descriptor = await executableToolsApi.refresh(tool.descriptor.name);
+    const result = await executableToolsApi.refresh(tool.saved.name);
+    tool.descriptor = result;
+    tool.receipt = result.description !== tool.saved.description || schemaText(result) !== schemaText(tool.saved) ? result.receipt : "";
     tool.refreshed = true;
   } catch (err) {
     tool.describeError = String(err);
@@ -135,38 +153,42 @@ async function describe(tool: Draft) {
     tool.descriptor = result;
     tool.receipt = result.receipt;
   } catch (err) {
-    if (tool.path === path) tool.describeError = String(err);
+    if (tool.path === path) tool.describeError = err instanceof Error ? err.message : String(err);
   } finally {
     tool.discovering = false;
   }
 }
-async function save() {
+async function persist(removed?: Draft) {
   error.value = "";
   busy.value = true;
   try {
-    await executableToolsApi.save({
-      keep: tools.value.filter((tool) => !tool.isNew).map((tool) => tool.descriptor!.name),
-      receipts: tools.value.filter((tool) => tool.isNew).map((tool) => tool.receipt),
-    });
-    emit("close");
+    const changed = detail.value?.receipt ? detail.value : null;
+    await executableToolsApi.save({base_revision: revision.value, keep: tools.value.filter(t => t.id !== removed?.id && t.id !== changed?.id).map(t => t.saved!.name), receipts: changed ? [changed.receipt] : []});
+    detail.value = null; deleting.value = null;
+    await load();
   } catch (err) {
-    error.value = String(err);
-  } finally {
-    busy.value = false;
-  }
+    if (err instanceof ApiError && err.status === 409) {
+      deleting.value = null; detail.value = null;
+      await load();
+      if (!loadFailed.value) error.value = "The tool list changed. Nothing was saved. Review the updated list and try again.";
+    } else error.value = String(err);
+  } finally { busy.value = false; }
 }
 </script>
 <style scoped>
-.registry-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; margin-bottom:1rem; }
-.registry-row { border-top:1px solid var(--border); min-width:0; }
-.registry-row summary { cursor:pointer; padding:.65rem .15rem; overflow-wrap:anywhere; }
-.registry-row summary small { display:block; padding-inline-start:1rem; margin-top:.2rem; color:var(--text-secondary); }
-.registry-row summary strong { font-family:var(--font-mono); margin-inline-end:.4rem; }
-.registry-body { display:grid; min-width:0; gap:.55rem; padding:0 .25rem .7rem 1rem; }
-.registry-body button { justify-self:start; }
-.registry-body input { width:100%; min-width:0; }
+.wrap-cell { white-space:normal; overflow-wrap:anywhere; }
 .registry-path { overflow-wrap:anywhere; }
-.registry-path-picker { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.5rem; }
-
-.registry-schema pre { padding:.7rem; background:var(--bg-tertiary); overflow:auto; max-height:17rem; border-radius:.4rem; }
+.schema-code { padding:.7rem; background:var(--bg-tertiary); overflow:auto; max-height:17rem; border-radius:.4rem; }
+@media (max-width: 640px) {
+  .exec-list :deep(table), .exec-list :deep(tbody) { display:block; width:100%; min-width:0; }
+  .exec-list :deep(thead) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .exec-list :deep(tbody tr) { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name actions" "description description" "path path" "usage usage"; gap:.25rem .5rem; padding:.5rem; border-bottom:1px solid var(--border); }
+  .exec-list :deep(tbody td) { min-width:0; padding:0; border:0; align-self:center; white-space:normal; overflow-wrap:anywhere; }
+  .exec-list :deep(td:nth-child(1)) { grid-area:name; }
+  .exec-list :deep(td:nth-child(2)) { grid-area:path; font-size:.8rem; }
+  .exec-list :deep(td:nth-child(3)) { grid-area:usage; font-size:.8rem; color:var(--text-secondary); }
+  .exec-list :deep(td:nth-child(3))::before { content:"Used by "; }
+  .exec-list :deep(td:nth-child(4)) { grid-area:description; }
+  .exec-list :deep(td:nth-child(5)) { grid-area:actions; position:static; }
+}
 </style>

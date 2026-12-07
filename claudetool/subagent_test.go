@@ -32,7 +32,6 @@ func (r *lockCheckingSubagentRunner) RunSubagent(context.Context, string, string
 
 func TestSubagentToolRunHoldsSlugLock(t *testing.T) {
 	tool := &SubagentTool{
-		DB:                   newMockSubagentDB(),
 		ParentConversationID: "parent-123",
 		WorkingDir:           NewMutableWorkingDir("/tmp"),
 	}
@@ -48,31 +47,6 @@ func TestSubagentToolRunHoldsSlugLock(t *testing.T) {
 	}
 }
 
-// mockSubagentDB implements SubagentDB for testing.
-type mockSubagentDB struct {
-	conversations map[string]string // slug -> conversationID
-}
-
-func newMockSubagentDB() *mockSubagentDB {
-	return &mockSubagentDB{
-		conversations: make(map[string]string),
-	}
-}
-
-func (m *mockSubagentDB) FindSubagent(ctx context.Context, slug, parentID string) (string, error) {
-	return m.conversations[parentID+":"+slug], nil
-}
-
-func (m *mockSubagentDB) GetOrCreateSubagentWithStatus(ctx context.Context, slug, parentID, cwd string) (string, string, bool, error) {
-	key := parentID + ":" + slug
-	if id, ok := m.conversations[key]; ok {
-		return id, slug, false, nil
-	}
-	id := "subagent-" + slug
-	m.conversations[key] = id
-	return id, slug, true, nil
-}
-
 // mockSubagentRunner implements SubagentRunner for testing.
 type mockSubagentRunner struct {
 	response      string
@@ -84,11 +58,8 @@ type mockSubagentRunner struct {
 func (m *mockSubagentRunner) SubagentProfiles(context.Context) ([]SubagentProfile, error) {
 	return nil, nil
 }
-func (m *mockSubagentRunner) ValidateSubagentProfile(context.Context, string, string) error {
-	return nil
-}
-func (m *mockSubagentRunner) ConfigureSubagent(context.Context, string, string, bool, bool, map[string]string) (string, string, bool, error) {
-	return "", "", false, nil
+func (m *mockSubagentRunner) PrepareSubagent(_ context.Context, slug, parent, cwd, profile string, off bool, overrides map[string]string, executableTools []string) (string, string, string, string, bool, error) {
+	return "subagent-" + slug, slug, "", "", false, nil
 }
 
 func (m *mockSubagentRunner) RunSubagent(ctx context.Context, conversationID, prompt, modelID, reasoning string) (string, error) {
@@ -127,11 +98,9 @@ func TestSubagentTool_SanitizeSlug(t *testing.T) {
 
 func TestSubagentTool_Run(t *testing.T) {
 	wd := NewMutableWorkingDir("/tmp")
-	db := newMockSubagentDB()
 	runner := &mockSubagentRunner{response: "Task completed successfully"}
 
 	tool := &SubagentTool{
-		DB:                   db,
 		ParentConversationID: "parent-123",
 		WorkingDir:           wd,
 		Runner:               runner,
@@ -171,11 +140,9 @@ func TestSubagentTool_Run(t *testing.T) {
 
 func TestSubagentTool_Validation(t *testing.T) {
 	wd := NewMutableWorkingDir("/tmp")
-	db := newMockSubagentDB()
 	runner := &mockSubagentRunner{response: "OK"}
 
 	tool := &SubagentTool{
-		DB:                   db,
 		ParentConversationID: "parent-123",
 		WorkingDir:           wd,
 		Runner:               runner,
@@ -216,11 +183,9 @@ func TestSubagentTool_Validation(t *testing.T) {
 // existing subagent's model rather than force the parent's onto it.
 func TestSubagentTool_OmittedModelLeftToRunner(t *testing.T) {
 	wd := NewMutableWorkingDir("/tmp")
-	db := newMockSubagentDB()
 	runner := &mockSubagentRunner{response: "OK"}
 
 	tool := &SubagentTool{
-		DB:                   db,
 		ParentConversationID: "parent-123",
 		WorkingDir:           wd,
 		Runner:               runner,
@@ -237,11 +202,9 @@ func TestSubagentTool_OmittedModelLeftToRunner(t *testing.T) {
 
 func TestSubagentTool_ModelOverride(t *testing.T) {
 	wd := NewMutableWorkingDir("/tmp")
-	db := newMockSubagentDB()
 	runner := &mockSubagentRunner{response: "OK"}
 
 	tool := &SubagentTool{
-		DB:                   db,
 		ParentConversationID: "parent-123",
 		WorkingDir:           wd,
 		Runner:               runner,
@@ -291,11 +254,9 @@ func TestSubagentTool_ModelOverride(t *testing.T) {
 
 func TestSubagentTool_ModelOverride_InvalidModel(t *testing.T) {
 	wd := NewMutableWorkingDir("/tmp")
-	db := newMockSubagentDB()
 	runner := &mockSubagentRunner{response: "OK"}
 
 	tool := &SubagentTool{
-		DB:                   db,
 		ParentConversationID: "parent-123",
 		WorkingDir:           wd,
 		Runner:               runner,
@@ -326,7 +287,6 @@ func TestSubagentTool_ModelOverride_InvalidModel(t *testing.T) {
 func TestSubagentTool_NoModels(t *testing.T) {
 	// When no available models, schema should not have model enum
 	tool := &SubagentTool{
-		DB:                   newMockSubagentDB(),
 		ParentConversationID: "parent-123",
 		WorkingDir:           NewMutableWorkingDir("/tmp"),
 		Runner:               &mockSubagentRunner{response: "OK"},
@@ -348,7 +308,6 @@ func TestSubagentTool_NoModels(t *testing.T) {
 
 func TestSubagentTool_InheritsReasoning(t *testing.T) {
 	tool := &SubagentTool{
-		DB:                   newMockSubagentDB(),
 		ParentConversationID: "parent-123",
 		WorkingDir:           NewMutableWorkingDir("/tmp"),
 		Runner:               &mockSubagentRunner{response: "OK"},
@@ -367,7 +326,6 @@ func TestSubagentTool_InheritsReasoning(t *testing.T) {
 
 func TestSubagentTool_ReasoningOverride(t *testing.T) {
 	tool := &SubagentTool{
-		DB:                   newMockSubagentDB(),
 		ParentConversationID: "parent-123",
 		WorkingDir:           NewMutableWorkingDir("/tmp"),
 		Runner:               &mockSubagentRunner{response: "OK"},
@@ -392,7 +350,6 @@ func TestSubagentTool_ReasoningOverride(t *testing.T) {
 
 func TestSubagentTool_ReasoningOverride_Invalid(t *testing.T) {
 	tool := &SubagentTool{
-		DB:                   newMockSubagentDB(),
 		ParentConversationID: "parent-123",
 		WorkingDir:           NewMutableWorkingDir("/tmp"),
 		Runner:               &mockSubagentRunner{response: "OK"},

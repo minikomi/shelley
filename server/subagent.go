@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"shelley.exe.dev/claudetool"
 	"shelley.exe.dev/db"
@@ -42,87 +43,76 @@ func (r *SubagentRunner) SubagentProfiles(ctx context.Context) ([]claudetool.Sub
 	return out, nil
 }
 
-func (r *SubagentRunner) ValidateSubagentProfile(ctx context.Context, name, existingID string) error {
-	if existingID != "" {
-		conv, err := r.server.db.GetConversationByID(ctx, existingID)
-		if err != nil {
-			return err
+func (r *SubagentRunner) PrepareSubagent(ctx context.Context, slug, parentID, cwd, name string, toolsDefaultOff bool, overrides map[string]string, parentExecutableTools []string) (string, string, string, string, bool, error) {
+	s := r.server
+	var profile Profile
+	conv, created, err := s.db.PrepareSubagent(ctx, slug, parentID, cwd, func(q *generated.Queries, opts *db.ConversationOptions, created bool) error {
+		if !created {
+			if name != "" && name != opts.SubagentProfile {
+				return fmt.Errorf("cannot change an existing subagent's profile")
+			}
+			return nil
 		}
-		if db.ParseConversationOptions(conv.ConversationOptions).SubagentProfile != name {
-			return fmt.Errorf("cannot change an existing subagent's profile")
+		var executableTools []string
+		if name != "" {
+			row, err := q.GetProfile(ctx, name)
+			if err != nil {
+				return fmt.Errorf("subagent profile %q: %w", name, err)
+			}
+			profile, err = profileFromRow(row)
+			if err != nil {
+				return err
+			}
+			if profile.UseWhen == "" {
+				return fmt.Errorf("subagent profile %q has no use_when", name)
+			}
+			if problem := profile.Settings.validate(s.getModelList(), profile.Model != ""); problem != "" {
+				return fmt.Errorf("subagent profile %q: %s", name, problem)
+			}
+			for _, tool := range profile.EnabledExecutableTools {
+				if slices.Contains(parentExecutableTools, tool) {
+					executableTools = append(executableTools, tool)
+				}
+			}
+			combined := map[string]string{claudetool.CompactInPlaceName: ""}
+			for key := range overrides {
+				combined[key] = ""
+			}
+			for key := range profile.ToolOverrides {
+				combined[key] = ""
+			}
+			for key := range combined {
+				parentOff, profileOff := toolsDefaultOff, profile.ToolsDefaultOff
+				if slices.Contains(parentExecutableTools, key) && slices.Contains(profile.EnabledExecutableTools, key) {
+					parentOff, profileOff = false, false
+				}
+				if claudetool.IsToolEnabled(key, overrides, parentOff) && claudetool.IsToolEnabled(key, profile.ToolOverrides, profileOff) {
+					combined[key] = "on"
+				} else {
+					combined[key] = "off"
+				}
+			}
+			overrides = combined
+			toolsDefaultOff = toolsDefaultOff || profile.ToolsDefaultOff
+		}
+		opts.ToolOverrides = overrides
+		opts.ToolsDefaultOff = toolsDefaultOff
+		opts.SubagentProfile = name
+		opts.SubagentExecutableTools = executableTools
+		if name != "" {
+			opts.SystemPrompt = profile.SystemPrompt
+			opts.ThinkingLevel = profile.ThinkingLevel
 		}
 		return nil
-	}
-	p, err := r.server.getProfile(ctx, name)
-	if err != nil {
-		return fmt.Errorf("subagent profile %q: %w", name, err)
-	}
-	if p.UseWhen == "" {
-		return fmt.Errorf("subagent profile %q has no use_when", name)
-	}
-	if problem := p.Settings.validate(r.server.getModelList(), p.Model != ""); problem != "" {
-		return fmt.Errorf("subagent profile %q: %s", name, problem)
-	}
-	return nil
-}
-
-func (r *SubagentRunner) ConfigureSubagent(ctx context.Context, id, name string, created, toolsDefaultOff bool, overrides map[string]string) (string, string, bool, error) {
-	s := r.server
-	conv, err := s.db.GetConversationByID(ctx, id)
-	if err != nil {
-		return "", "", false, err
-	}
-	opts := db.ParseConversationOptions(conv.ConversationOptions)
-	if !created {
-		if name != "" && name != opts.SubagentProfile {
-			return "", "", false, fmt.Errorf("cannot change an existing subagent's profile")
-		}
-		return "", opts.ThinkingLevel, opts.SubagentProfile != "", nil
-	}
-	var profile Profile
-	if name != "" {
-		profile, err = s.getProfile(ctx, name)
-		if err != nil {
-			return "", "", false, fmt.Errorf("subagent profile %q: %w", name, err)
-		}
-		if problem := profile.Settings.validate(s.getModelList(), profile.Model != ""); problem != "" {
-			return "", "", false, fmt.Errorf("subagent profile %q: %s", name, problem)
-		}
-		combined := make(map[string]string)
-		// applyToolOptions normally enables compaction with ToolsDefaultOff.
-		// Pin its actual intersection so that cannot widen this snapshot.
-		combined[claudetool.CompactInPlaceName] = ""
-		for key := range overrides {
-			combined[key] = ""
-		}
-		for key := range profile.ToolOverrides {
-			combined[key] = ""
-		}
-		for key := range combined {
-			if claudetool.IsToolEnabled(key, overrides, toolsDefaultOff) && claudetool.IsToolEnabled(key, profile.ToolOverrides, profile.ToolsDefaultOff) {
-				combined[key] = "on"
-			} else {
-				combined[key] = "off"
-			}
-		}
-		overrides = combined
-		toolsDefaultOff = toolsDefaultOff || profile.ToolsDefaultOff
-	}
-	_, _, err = s.db.ModifyConversationOptions(ctx, id, func(o *db.ConversationOptions) bool {
-		o.ToolOverrides = overrides
-		o.ToolsDefaultOff = toolsDefaultOff
-		o.DisableAllTools = false
-		o.SubagentProfile = name
-		if name != "" {
-			o.SystemPrompt = profile.SystemPrompt
-			o.ThinkingLevel = profile.ThinkingLevel
-		}
-		return true
 	})
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", "", false, err
 	}
-	return profile.Model, profile.ThinkingLevel, name != "" && profile.ThinkingLevel != "", nil
+	if !created {
+		opts := db.ParseConversationOptions(conv.ConversationOptions)
+		return conv.ConversationID, *conv.Slug, "", opts.ThinkingLevel, opts.SubagentProfile != "", nil
+	}
+	return conv.ConversationID, *conv.Slug, profile.Model, profile.ThinkingLevel, name != "" && profile.ThinkingLevel != "", nil
 }
 
 // RunSubagent implements claudetool.SubagentRunner.

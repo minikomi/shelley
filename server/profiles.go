@@ -131,6 +131,21 @@ func (s *Server) profileExecutableTools(ctx context.Context, name string) ([]cla
 	return enabled, nil
 }
 
+func permittedExecutableTools(defs []claudetool.ExecutableTool, role conversationRole, opts db.ConversationOptions) []claudetool.ExecutableTool {
+	return slices.DeleteFunc(defs, func(tool claudetool.ExecutableTool) bool {
+		return (role == roleSubagent && !slices.Contains(opts.SubagentExecutableTools, tool.Name)) ||
+			!claudetool.IsToolEnabled(tool.Name, opts.ToolOverrides, opts.DisableAllTools)
+	})
+}
+
+func executableToolNames(defs []claudetool.ExecutableTool) []string {
+	var names []string
+	for _, def := range defs {
+		names = append(names, def.Name)
+	}
+	return names
+}
+
 func (s *Server) getDefaultProfile(ctx context.Context) (Profile, error) {
 	var row generated.Profile
 	err := s.db.Queries(ctx, func(q *generated.Queries) (err error) {

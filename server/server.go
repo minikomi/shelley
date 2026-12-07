@@ -655,7 +655,6 @@ func NewServer(database *db.DB, llmManager LLMProvider, toolSetConfig claudetool
 	// Set up subagent support
 	subagentRunner := NewSubagentRunner(s)
 	s.toolSetConfig.SubagentRunner = subagentRunner
-	s.toolSetConfig.SubagentDB = &db.SubagentDBAdapter{DB: database}
 	s.toolSetConfig.ParentMessenger = subagentRunner
 	s.toolSetConfig.DBPath = DBPath
 	s.toolSetConfig.BackgroundJobs = backgroundJobs{server: s}
@@ -938,12 +937,17 @@ type ListDirectoryResponse struct {
 // handleListDirectory lists the contents of a directory for the directory picker
 func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
+	executablesOnly := r.URL.Query().Get("executables_only") == "true"
 	m, err := s.requestMachine(r)
 	if err != nil {
 		machineError(w, err)
 		return
 	}
 	if m.vm != nil {
+		if executablesOnly {
+			http.Error(w, "executable browsing is only available on the host", http.StatusBadRequest)
+			return
+		}
 		response, err := m.listDirectory(path)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -1009,12 +1013,19 @@ func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	// Build response with only directories (for directory picker)
 	var entries []DirectoryEntry
 	for _, entry := range dirEntries {
-		// Only include directories
-		if entry.IsDir() {
-			entries = append(entries, DirectoryEntry{
-				Name:  entry.Name(),
-				IsDir: true,
-			})
+		if executablesOnly {
+			entryPath := filepath.Join(path, entry.Name())
+			info, err := os.Stat(entryPath)
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				entries = append(entries, DirectoryEntry{Name: entry.Name(), IsDir: true})
+			} else if info.Mode().IsRegular() && syscall.Access(entryPath, 1) == nil {
+				entries = append(entries, DirectoryEntry{Name: entry.Name()})
+			}
+		} else if entry.IsDir() {
+			entries = append(entries, DirectoryEntry{Name: entry.Name(), IsDir: true})
 		}
 	}
 
@@ -1025,6 +1036,9 @@ func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	sem := make(chan struct{}, 16)
 	var wg sync.WaitGroup
 	for i := range entries {
+		if !entries[i].IsDir {
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -2399,18 +2413,6 @@ func (s *Server) StartWithListeners(tcpListener net.Listener, socketPath string)
 	// Start auto-upgrade routine
 	go s.autoUpgradeRoutine()
 	go s.idleRestartRoutine()
-	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go func() {
-			select {
-			case <-s.shutdownCh:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-		s.refreshExecutableToolsOnStartup(ctx)
-	}()
 
 	// Get actual port from listener. With -listen-unix the web UI is reachable
 	// only through a Unix socket; there is no port then, and

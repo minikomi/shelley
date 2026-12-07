@@ -64,7 +64,7 @@
         </ToolSettings>
         <h3 class="advanced-settings-header profiles-section-title">Executable tools</h3>
         <p class="profiles-hint">
-          Registered in Settings. Off unless granted here; delegated children never receive them.
+          Choose which executable tools this profile can use.
         </p>
         <div v-for="tool in executableTools" :key="tool.name" class="tool-override-row">
           <div class="tool-override-info">
@@ -368,7 +368,7 @@ watch(
     draft.value = null;
 
     Promise.all([reloadProfiles(), executableToolsApi.list()])
-      .then(([, tools]) => {
+      .then(([, { tools }]) => {
         executableTools.value = tools;
       })
       .catch((err) => (error.value = String(err)));

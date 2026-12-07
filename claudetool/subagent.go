@@ -22,8 +22,7 @@ type SubagentRunner interface {
 	// an empty string means "use the service/conversation default".
 	RunSubagent(ctx context.Context, conversationID, prompt, modelID, reasoning string) (string, error)
 	SubagentProfiles(context.Context) ([]SubagentProfile, error)
-	ValidateSubagentProfile(context.Context, string, string) error
-	ConfigureSubagent(context.Context, string, string, bool, bool, map[string]string) (string, string, bool, error)
+	PrepareSubagent(context.Context, string, string, string, string, bool, map[string]string, []string) (string, string, string, string, bool, error)
 }
 
 type SubagentProfile struct {
@@ -62,21 +61,13 @@ func resolveModel(available []AvailableModel, name string) (string, error) {
 	return "", fmt.Errorf("unknown model %q; available: %s", name, strings.Join(names, ", "))
 }
 
-// SubagentDB is the database interface for subagent operations.
-// This is implemented by the db package.
-type SubagentDB interface {
-	// Returns the conversation ID, actual slug, and whether it was created.
-	GetOrCreateSubagentWithStatus(ctx context.Context, slug, parentID, cwd string) (conversationID, actualSlug string, created bool, err error)
-	FindSubagent(ctx context.Context, slug, parentID string) (string, error)
-}
-
 // SubagentTool provides the ability to spawn and interact with subagent conversations.
 type SubagentTool struct {
-	DB                   SubagentDB
-	ParentConversationID string
-	WorkingDir           *MutableWorkingDir
-	Runner               SubagentRunner
-	AvailableModels      []AvailableModel // Models the agent can choose from
+	ParentConversationID  string
+	ParentExecutableTools []string
+	WorkingDir            *MutableWorkingDir
+	Runner                SubagentRunner
+	AvailableModels       []AvailableModel // Models the agent can choose from
 	// ParentReasoning is the parent conversation's user-facing reasoning level
 	// (one of "off", "minimal", "low", "medium", "high", "xhigh", "max",
 	// or "" for the service default). Subagents inherit this when the "reasoning"
@@ -222,15 +213,6 @@ func (s *SubagentTool) run(ctx context.Context, req subagentInput) llm.ToolOut {
 
 	unlockSlug := s.lockSlug(req.Slug)
 	defer unlockSlug()
-	if req.Profile != "" {
-		existing, err := s.DB.FindSubagent(ctx, req.Slug, s.ParentConversationID)
-		if err != nil {
-			return llm.ErrorToolOut(err)
-		}
-		if err := s.Runner.ValidateSubagentProfile(ctx, req.Profile, existing); err != nil {
-			return llm.ErrorToolOut(err)
-		}
-	}
 
 	// An omitted model is resolved by the runner: an existing subagent keeps
 	// its own model, and a new one inherits the parent's.
@@ -251,15 +233,11 @@ func (s *SubagentTool) run(ctx context.Context, req subagentInput) llm.ToolOut {
 		reasoning = req.Reasoning
 	}
 
-	// Get or create the subagent conversation
-	conversationID, actualSlug, created, err := s.DB.GetOrCreateSubagentWithStatus(ctx, req.Slug, s.ParentConversationID, s.WorkingDir.Get())
-	if err != nil {
-		return llm.ErrorfToolOut("failed to get/create subagent conversation: %w", err)
-	}
-	profileModel, profileReasoning, profileApplied, err := s.Runner.ConfigureSubagent(ctx, conversationID, req.Profile, created, s.ToolsDefaultOff, s.ToolOverrides)
+	conversationID, actualSlug, profileModel, profileReasoning, profileApplied, err := s.Runner.PrepareSubagent(ctx, req.Slug, s.ParentConversationID, s.WorkingDir.Get(), req.Profile, s.ToolsDefaultOff, s.ToolOverrides, s.ParentExecutableTools)
 	if err != nil {
 		return llm.ErrorToolOut(err)
 	}
+
 	if modelID == "" && profileModel != "" {
 		modelID = profileModel
 	}

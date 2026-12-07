@@ -1771,16 +1771,21 @@ func (cm *ConversationManager) takeProfileEdits(ctx context.Context) (llm.Servic
 	}
 	cm.mu.Lock()
 	role, profile, running := cm.role, cm.conversationOptions.Profile, cm.agentWorking
+	opts := cm.conversationOptions
 	old := cm.turnExecutableTools
 	hasLoop := cm.loop != nil
 	cm.mu.Unlock()
-	if role != roleTopLevel || running || !hasLoop {
+	if (role != roleTopLevel && role != roleSubagent) || running || !hasLoop {
 		return svc, model, nil
+	}
+	if role == roleSubagent {
+		profile = opts.SubagentProfile
 	}
 	tools, err := cm.server.profileExecutableTools(ctx, profile)
 	if err != nil {
 		return nil, "", err
 	}
+	tools = permittedExecutableTools(tools, role, opts)
 	if !reflect.DeepEqual(old, tools) {
 		err = cm.resetLoopAfter(true, func() error {
 			if cm.IsAgentWorking() {
@@ -2351,7 +2356,18 @@ func (cm *ConversationManager) renderSubagentSystemPrompt(ctx context.Context, o
 		return renderedSystemPrompt{}, fmt.Errorf("failed to generate subagent system prompt: %w", err)
 	}
 	if opts.SubagentProfile != "" && opts.SystemPrompt != "" {
-		text += "\n\n" + opts.SystemPrompt
+		data, err := collectSystemData(discoveryDir, cm.integrationSkills.Skills(ctx),
+			WithTemplate(opts.SystemPrompt), WithProfile(opts.SubagentProfile),
+			WithUserEmail(cm.userEmail), WithMCPServers(mcpServers), WithExeDevIntegrations(exeDev),
+			func(d *SystemPromptData) { d.InitialWorkingDirectory = initialDir })
+		if err != nil {
+			return renderedSystemPrompt{}, fmt.Errorf("failed to collect profile prompt data: %w", err)
+		}
+		profilePrompt, err := renderSystemPrompt(data)
+		if err != nil {
+			return renderedSystemPrompt{}, fmt.Errorf("failed to render profile prompt: %w", err)
+		}
+		text += "\n\n" + profilePrompt
 	}
 	display, err := cm.systemPromptDisplayData(ctx, opts, promptSkills)
 	if err != nil {
@@ -2625,11 +2641,16 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 	cm.mu.Unlock()
 
 	var executableTools []claudetool.ExecutableTool
-	if role == roleTopLevel && cm.server != nil {
-		executableTools, err = cm.server.profileExecutableTools(context.Background(), conversationOpts.Profile)
+	executableProfile := conversationOpts.Profile
+	if role == roleSubagent {
+		executableProfile = conversationOpts.SubagentProfile
+	}
+	if (role == roleTopLevel || role == roleSubagent) && cm.server != nil {
+		executableTools, err = cm.server.profileExecutableTools(context.Background(), executableProfile)
 		if err != nil {
 			return err
 		}
+		executableTools = permittedExecutableTools(executableTools, role, conversationOpts)
 	}
 
 	// Load conversation history fresh from the database. This is the canonical
@@ -2709,6 +2730,7 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 	toolSetConfig.UserMessageFinder = cm.userMessageFinder()
 
 	toolSetConfig.UserChat, toolSetConfig.Slack = cm.chats(conversationOpts)
+	toolSetConfig.ParentExecutableTools = executableToolNames(executableTools)
 	toolSet := claudetool.NewToolSet(processCtx, toolSetConfig)
 	if err := toolSet.AddExecutableTools(executableTools, toolSetConfig.Secrets); err != nil {
 		toolSet.Cleanup()
@@ -2716,7 +2738,7 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 		return fmt.Errorf("profile executable tools: %w", err)
 	}
 	if cm.server != nil {
-		cm.server.guardExecutableTools(toolSet.Tools(), conversationOpts.Profile, executableTools)
+		cm.server.guardExecutableTools(toolSet.Tools(), executableProfile, executableTools)
 	}
 	var nudger *contextNudger
 	if claudetool.IsToolEnabled(claudetool.CompactInPlaceName, toolSetConfig.ToolOverrides, toolSetConfig.DisableAllTools) &&

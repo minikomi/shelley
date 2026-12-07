@@ -25,12 +25,22 @@ const executableRegistryKey = "executable_tools_registry"
 
 var errExecutableGrant = errors.New("invalid executable tool grant")
 var errExecutableRegistry = errors.New("invalid executable registry")
-var errExecutableChanged = errors.New("executable registry changed during refresh")
 var errExecutableNotFound = errors.New("executable tool not found")
+var errExecutableRegistryConflict = errors.New("executable tools changed; reload before saving")
+
+func executableRegistryRevision(defs []claudetool.ExecutableTool) (string, error) {
+	value, err := json.Marshal(defs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(value)), nil
+}
 
 type executableReceipt struct {
-	Tool    claudetool.ExecutableTool `json:"tool"`
-	Expires int64                     `json:"expires"`
+	Tool     claudetool.ExecutableTool  `json:"tool"`
+	Expires  int64                      `json:"expires"`
+	Previous *claudetool.ExecutableTool `json:"previous,omitempty"`
+	Revision *uint64                    `json:"revision,omitempty"`
 }
 
 func (s *Server) receiptKey() ([]byte, error) {
@@ -40,12 +50,12 @@ func (s *Server) receiptKey() ([]byte, error) {
 	return s.executableReceiptKey[:], s.executableReceiptErr
 }
 
-func (s *Server) signExecutableReceipt(def claudetool.ExecutableTool) (string, error) {
+func (s *Server) signExecutableReceipt(def claudetool.ExecutableTool, previous *claudetool.ExecutableTool, revision *uint64) (string, error) {
 	key, err := s.receiptKey()
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(executableReceipt{Tool: def, Expires: time.Now().Add(time.Hour).Unix()})
+	payload, err := json.Marshal(executableReceipt{Tool: def, Previous: previous, Revision: revision, Expires: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
 		return "", err
 	}
@@ -55,30 +65,30 @@ func (s *Server) signExecutableReceipt(def claudetool.ExecutableTool) (string, e
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-func (s *Server) readExecutableReceipt(receipt string) (claudetool.ExecutableTool, error) {
+func (s *Server) readExecutableReceipt(receipt string) (executableReceipt, error) {
 	var result executableReceipt
 	key, err := s.receiptKey()
 	if err != nil {
-		return result.Tool, err
+		return result, err
 	}
 	parts := strings.Split(receipt, ".")
 	if len(parts) != 2 {
-		return result.Tool, errExecutableRegistry
+		return result, errExecutableRegistry
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(parts[0]))
 	if err != nil || !hmac.Equal(sig, mac.Sum(nil)) {
-		return result.Tool, errExecutableRegistry
+		return result, errExecutableRegistry
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil || json.Unmarshal(payload, &result) != nil || time.Now().Unix() >= result.Expires {
-		return result.Tool, errExecutableRegistry
+		return result, errExecutableRegistry
 	}
 	if err := claudetool.ValidateExecutableTools([]claudetool.ExecutableTool{result.Tool}); err != nil {
-		return result.Tool, fmt.Errorf("%w: %v", errExecutableRegistry, err)
+		return result, fmt.Errorf("%w: %v", errExecutableRegistry, err)
 	}
-	return result.Tool, nil
+	return result, nil
 }
 
 func readExecutableRegistry(ctx context.Context, q *generated.Queries) ([]claudetool.ExecutableTool, error) {
@@ -122,7 +132,15 @@ func (s *Server) handleGetExecutableTools(w http.ResponseWriter, r *http.Request
 		s.internalError(w, "Load executable tools", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, defs)
+	revision, err := executableRegistryRevision(defs)
+	if err != nil {
+		s.internalError(w, "Hash executable tools", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Tools    []claudetool.ExecutableTool `json:"tools"`
+		Revision string                      `json:"revision"`
+	}{defs, revision})
 }
 func (s *Server) handleDescribeExecutableTool(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -146,7 +164,7 @@ func (s *Server) handleDescribeExecutableTool(w http.ResponseWriter, r *http.Req
 		return
 	}
 	def := claudetool.ExecutableTool{Name: descriptor.Name, Description: descriptor.Description, InputSchema: descriptor.InputSchema, Path: body.Path}
-	receipt, err := s.signExecutableReceipt(def)
+	receipt, err := s.signExecutableReceipt(def, nil, nil)
 	if err != nil {
 		s.internalError(w, "Create executable receipt", err)
 		return
@@ -158,10 +176,15 @@ func (s *Server) handleDescribeExecutableTool(w http.ResponseWriter, r *http.Req
 }
 func (s *Server) handlePutExecutableTools(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Keep     []string `json:"keep"`
-		Receipts []string `json:"receipts"`
+		BaseRevision string   `json:"base_revision"`
+		Keep         []string `json:"keep"`
+		Receipts     []string `json:"receipts"`
 	}
 	if !decodeStrict(w, r, &body) {
+		return
+	}
+	if body.BaseRevision == "" {
+		http.Error(w, "base_revision is required", http.StatusBadRequest)
 		return
 	}
 	s.executableRegistryMu.Lock()
@@ -171,6 +194,13 @@ func (s *Server) handlePutExecutableTools(w http.ResponseWriter, r *http.Request
 		old, err := readExecutableRegistry(r.Context(), q)
 		if err != nil {
 			return err
+		}
+		revision, err := executableRegistryRevision(old)
+		if err != nil {
+			return err
+		}
+		if revision != body.BaseRevision {
+			return errExecutableRegistryConflict
 		}
 		seen := map[string]bool{}
 		for _, name := range body.Keep {
@@ -182,9 +212,18 @@ func (s *Server) handlePutExecutableTools(w http.ResponseWriter, r *http.Request
 			defs = append(defs, old[i])
 		}
 		for _, receipt := range body.Receipts {
-			def, err := s.readExecutableReceipt(receipt)
+			review, err := s.readExecutableReceipt(receipt)
 			if err != nil {
 				return err
+			}
+			def := review.Tool
+			i := slices.IndexFunc(old, func(d claudetool.ExecutableTool) bool { return d.Name == def.Name })
+			if review.Previous == nil {
+				if i >= 0 {
+					return fmt.Errorf("%w: tool %q already exists", errExecutableRegistry, def.Name)
+				}
+			} else if review.Revision == nil || *review.Revision != s.executableRegistryRev || i < 0 || !reflect.DeepEqual(old[i], *review.Previous) || def.Name != review.Previous.Name || def.Path != review.Previous.Path {
+				return fmt.Errorf("%w: tool %q changed since preview", errExecutableRegistry, def.Name)
 			}
 			if seen[def.Name] {
 				return fmt.Errorf("%w: duplicate tool %q", errExecutableRegistry, def.Name)
@@ -223,6 +262,10 @@ func (s *Server) handlePutExecutableTools(w http.ResponseWriter, r *http.Request
 		return q.SetSetting(r.Context(), generated.SetSettingParams{Key: executableRegistryKey, Value: string(value)})
 	})
 	if err != nil {
+		if errors.Is(err, errExecutableRegistryConflict) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if errors.Is(err, errExecutableRegistry) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -234,70 +277,34 @@ func (s *Server) handlePutExecutableTools(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, defs)
 }
 
-// Refresh outside the transaction, then update only if the original registry
-// entry and revision are unchanged. Grants are keyed by name and untouched.
-func (s *Server) refreshExecutableTool(ctx context.Context, name string, expected *claudetool.ExecutableTool) (claudetool.ExecutableTool, error) {
-	var old claudetool.ExecutableTool
+// Describe without approving changes. The receipt binds the previous definition.
+func (s *Server) refreshExecutableTool(ctx context.Context, name string) (claudetool.ExecutableTool, claudetool.ExecutableTool, uint64, error) {
 	s.executableRegistryMu.Lock()
 	defs, err := s.executableTools(ctx)
 	rev := s.executableRegistryRev
-	if err == nil {
-		i := slices.IndexFunc(defs, func(d claudetool.ExecutableTool) bool { return d.Name == name })
-		if i < 0 {
-			err = errExecutableNotFound
-		} else {
-			old = defs[i]
-			if expected != nil && !reflect.DeepEqual(old, *expected) {
-				err = errExecutableChanged
-			}
-		}
-	}
 	s.executableRegistryMu.Unlock()
 	if err != nil {
-		return old, err
+		return claudetool.ExecutableTool{}, claudetool.ExecutableTool{}, rev, err
 	}
+	i := slices.IndexFunc(defs, func(d claudetool.ExecutableTool) bool { return d.Name == name })
+	if i < 0 {
+		return claudetool.ExecutableTool{}, claudetool.ExecutableTool{}, rev, errExecutableNotFound
+	}
+	old := defs[i]
 	if len(old.Args) != 0 {
-		return old, fmt.Errorf("%w: tool has unsupported legacy arguments", errExecutableRegistry)
+		return old, old, rev, fmt.Errorf("%w: tool has unsupported legacy arguments", errExecutableRegistry)
 	}
 	descriptor, err := claudetool.DescribeExecutable(ctx, old.Path)
 	if err != nil {
-		return old, fmt.Errorf("%w: %v", errExecutableRegistry, err)
+		return old, old, rev, fmt.Errorf("%w: %v", errExecutableRegistry, err)
 	}
 	if descriptor.Name != old.Name {
-		return old, fmt.Errorf("%w: descriptor name %q does not match registered name %q", errExecutableRegistry, descriptor.Name, old.Name)
+		return old, old, rev, fmt.Errorf("%w: descriptor name %q does not match registered name %q", errExecutableRegistry, descriptor.Name, old.Name)
 	}
 	updated := old
 	updated.Description = descriptor.Description
 	updated.InputSchema = descriptor.InputSchema
-	s.executableRegistryMu.Lock()
-	defer s.executableRegistryMu.Unlock()
-	if rev != s.executableRegistryRev {
-		return old, errExecutableChanged
-	}
-	err = s.db.QueriesTx(ctx, func(q *generated.Queries) error {
-		current, err := readExecutableRegistry(ctx, q)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(current, func(d claudetool.ExecutableTool) bool { return d.Name == name })
-		if i < 0 || !reflect.DeepEqual(current[i], old) {
-			return errExecutableChanged
-		}
-		if reflect.DeepEqual(current[i], updated) {
-			return nil
-		}
-		current[i] = updated
-		value, err := json.Marshal(current)
-		if err != nil {
-			return err
-		}
-		return q.SetSetting(ctx, generated.SetSettingParams{Key: executableRegistryKey, Value: string(value)})
-	})
-	if err != nil {
-		return old, err
-	}
-	s.executableRegistryRev++
-	return updated, nil
+	return old, updated, rev, nil
 }
 
 func (s *Server) handleRefreshExecutableTool(w http.ResponseWriter, r *http.Request) {
@@ -307,13 +314,11 @@ func (s *Server) handleRefreshExecutableTool(w http.ResponseWriter, r *http.Requ
 	if !decodeStrict(w, r, &body) {
 		return
 	}
-	def, err := s.refreshExecutableTool(r.Context(), body.Name, nil)
+	old, def, rev, err := s.refreshExecutableTool(r.Context(), body.Name)
 	if err != nil {
 		switch {
 		case errors.Is(err, errExecutableNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, errExecutableChanged):
-			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, errExecutableRegistry):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		default:
@@ -321,26 +326,15 @@ func (s *Server) handleRefreshExecutableTool(w http.ResponseWriter, r *http.Requ
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, def)
-}
-
-func (s *Server) refreshExecutableToolsOnStartup(ctx context.Context) {
-	defs, err := s.executableTools(ctx)
+	receipt, err := s.signExecutableReceipt(def, &old, &rev)
 	if err != nil {
-		s.logger.Warn("Load executable tools for startup refresh", "error", err)
+		s.internalError(w, "Create executable receipt", err)
 		return
 	}
-	for _, def := range defs {
-		if ctx.Err() != nil {
-			return
-		}
-		if len(def.Args) != 0 {
-			continue
-		}
-		if _, err := s.refreshExecutableTool(ctx, def.Name, &def); err != nil {
-			s.logger.Warn("Refresh executable tool on startup", "name", def.Name, "error", err)
-		}
-	}
+	writeJSON(w, http.StatusOK, struct {
+		claudetool.ExecutableDescriptor
+		Receipt string `json:"receipt"`
+	}{claudetool.ExecutableDescriptor{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema}, receipt})
 }
 
 // Recheck the current grant and definition when a model calls a previously advertised tool.
@@ -356,8 +350,12 @@ func (s *Server) guardExecutableTools(tools []*llm.Tool, profile string, defs []
 			if err != nil {
 				return llm.ToolOut{Error: err}
 			}
-			if !slices.ContainsFunc(current, func(d claudetool.ExecutableTool) bool { return reflect.DeepEqual(d, expected) }) {
+			i := slices.IndexFunc(current, func(d claudetool.ExecutableTool) bool { return d.Name == expected.Name })
+			if i < 0 {
 				return llm.ToolOut{Error: fmt.Errorf("executable tool %q is no longer granted", expected.Name)}
+			}
+			if !reflect.DeepEqual(current[i], expected) {
+				return llm.ToolOut{Error: fmt.Errorf("executable tool %q definition has changed", expected.Name)}
 			}
 			return run(ctx, input)
 		}

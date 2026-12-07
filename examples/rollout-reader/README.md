@@ -18,3 +18,5 @@ Requires Python 3. The four matching events are synthetic. The executable reads 
 4. Expand the `read_logs` call. Its input should be `{"rollout_id":"42"}`; its result should show the canary at 5%, the 8% timeout rate crossing the 1% gate, rollback to 2.7, and recovery to 0.2%. On the next ordinary turn `read_logs` is no longer attached.
 
 Only register executables you trust. They run as the Shelley host user, not in a sandbox. Normal calls receive JSON on stdin and no command-line arguments. This example always reads payments events; the model cannot change the service.
+
+Shelley supplies `PATH=/usr/bin:/bin`, not its server environment, for both discovery and normal calls. Updating a program on disk changes its behavior immediately. Use **Details → Refresh** to review changes to its description or inputs, then save to publish those changes. Startup does not run registered tools.

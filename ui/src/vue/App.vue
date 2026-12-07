@@ -210,6 +210,7 @@
             commandPaletteOpen = false;
           }
         "
+        @open-executable-tools-modal="executableToolsModalOpen = true"
         @open-mcp-servers-modal="
           () => {
             mcpServersModalOpen = true;

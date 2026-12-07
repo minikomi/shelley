@@ -177,7 +177,7 @@
           hide();
         "
       >
-        <i class="pi pi-server chat-menu-icon" aria-hidden="true" /> Executable tools
+        <i class="pi pi-play chat-menu-icon" aria-hidden="true" /> Executable tools
       </button>
       <!-- Drag it to the bookmarks bar, or click for the modal. -->
       <a
