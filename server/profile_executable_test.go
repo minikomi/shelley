@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +13,81 @@ import (
 	"shelley.exe.dev/db/generated"
 	"shelley.exe.dev/llm"
 )
+
+func TestDescribeExecutablePreview(t *testing.T) {
+	e := newProfileEnv(t)
+	path := filepath.Join(t.TempDir(), "tool")
+	script := `#!/bin/sh
+printf '%s' '{"name":"preview_tool","description":"Preview","input_schema":{"type":"object"}}'
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"path": path})
+	response := e.want(200, "POST", "/api/executable-tools/describe", string(body))
+	var descriptor struct {
+		claudetool.ExecutableDescriptor
+		Receipt string `json:"receipt"`
+	}
+	if err := json.Unmarshal([]byte(response), &descriptor); err != nil || descriptor.Name != "preview_tool" {
+		t.Fatalf("unexpected response %q: %v", response, err)
+	}
+	if got := strings.TrimSpace(e.want(200, "GET", "/api/executable-tools", "")); got != "[]" {
+		t.Fatalf("preview wrote registry: %s", got)
+	}
+	e.want(400, "POST", "/api/executable-tools/describe", `{"path":"relative"}`)
+	e.want(400, "POST", "/api/executable-tools/describe", `{"path":"/bin/cat","args":[]}`)
+	e.want(400, "PUT", "/api/executable-tools", `[{"name":"preview_tool","description":"Existing","input_schema":{"type":"object"},"path":"/bin/cat"}]`)
+	e.want(400, "PUT", "/api/executable-tools", `{"keep":[],"receipts":["forged"]}`)
+	save, _ := json.Marshal(map[string]any{"keep": []string{}, "receipts": []string{descriptor.Receipt}})
+	e.want(200, "PUT", "/api/executable-tools", string(save))
+	e.want(400, "POST", "/api/executable-tools/describe", string(body))
+	e.want(200, "PUT", "/api/executable-tools", `{"keep":["preview_tool"],"receipts":[]}`)
+	e.want(400, "PUT", "/api/executable-tools", `{"keep":["missing"],"receipts":[]}`)
+}
+
+func (e *profileEnv) executableReceipt(name, schema string) string {
+	e.t.Helper()
+	path := filepath.Join(e.t.TempDir(), "tool")
+	descriptor, _ := json.Marshal(map[string]any{"name": name, "description": "read", "input_schema": json.RawMessage(schema)})
+	script := "#!/bin/sh\nif [ \"$1\" = --describe ]; then printf '%s' '" + string(descriptor) + "'; else cat; fi\n"
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		e.t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"path": path})
+	var result struct {
+		Receipt string `json:"receipt"`
+	}
+	if err := json.Unmarshal([]byte(e.want(200, "POST", "/api/executable-tools/describe", string(body))), &result); err != nil {
+		e.t.Fatal(err)
+	}
+	return result.Receipt
+}
+
+func (e *profileEnv) saveExecutableReceipts(keep, receipts []string) {
+	e.t.Helper()
+	body, _ := json.Marshal(map[string]any{"keep": keep, "receipts": receipts})
+	e.want(200, "PUT", "/api/executable-tools", string(body))
+}
+
+func TestExecutableLegacyArgumentsFailClosed(t *testing.T) {
+	e := newProfileEnv(t)
+	legacy := `[{"name":"legacy","description":"read","input_schema":{"type":"object"},"path":"/bin/cat","args":["--restricted"]}]`
+	if err := e.database.QueriesTx(t.Context(), func(q *generated.Queries) error {
+		return q.SetSetting(t.Context(), generated.SetSettingParams{Key: executableRegistryKey, Value: legacy})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.saveExecutableReceipts([]string{"legacy"}, nil)
+	defs, err := e.srv.executableTools(t.Context())
+	if err != nil || len(defs) != 1 || len(defs[0].Args) != 1 {
+		t.Fatalf("legacy definition changed: %+v, %v", defs, err)
+	}
+	if _, err := claudetool.NewExecutableTools(defs, nil); err == nil {
+		t.Fatal("legacy arguments were silently dropped")
+	}
+	e.saveExecutableReceipts(nil, nil)
+}
 
 func assertExecutableResult(t *testing.T, rows []generated.Message, expected string, failed bool) {
 	t.Helper()
@@ -54,7 +131,8 @@ func TestProfileExecutableToolsLifecycle(t *testing.T) {
 	e := newProfileEnv(t)
 	e.srv.llmManager.(*twoModelLLMManager).use(executableCallService{e.ps})
 	tool := `[{"name":"read_logs","description":"read","input_schema":{"type":"object","properties":{"query":{"type":"string"}}},"path":"/bin/cat","args":[]}]`
-	e.want(200, "PUT", "/api/executable-tools", tool)
+	receipt := e.executableReceipt("read_logs", `{"type":"object","properties":{"query":{"type":"string"}}}`)
+	e.saveExecutableReceipts(nil, []string{receipt})
 	e.want(201, "POST", "/api/profiles", `{"name":"RolloutReader","tools_default_off":true,"enabled_executable_tools":["read_logs"]}`)
 	e.want(400, "POST", "/api/profiles", `{"name":"Bad","enabled_executable_tools":["missing"]}`)
 	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 1 {
@@ -111,11 +189,11 @@ func TestProfileExecutableToolsLifecycle(t *testing.T) {
 	chat("invoke executable", "Tool 'read_logs' not found", true)
 	e.want(400, "POST", "/api/conversation/"+id+"/settings", `{"executable_tools":`+tool+`}`)
 	e.want(200, "PUT", "/api/profiles/RolloutReader", `{"tools_default_off":true,"enabled_executable_tools":["read_logs"]}`)
-	e.want(200, "PUT", "/api/executable-tools", `[]`)
+	e.saveExecutableReceipts(nil, nil)
 	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 0 {
 		t.Fatal("registry deletion did not revoke grants")
 	}
-	e.want(200, "PUT", "/api/executable-tools", tool)
+	e.saveExecutableReceipts(nil, []string{receipt})
 	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 0 {
 		t.Fatal("recreated tool revived grant")
 	}
@@ -124,8 +202,8 @@ func TestProfileExecutableToolsLifecycle(t *testing.T) {
 
 func TestProfileExecutableStaleCall(t *testing.T) {
 	e := newProfileEnv(t)
-	def := `[{"name":"read_logs","description":"read","input_schema":{"type":"object"},"path":"/bin/cat"}]`
-	e.want(200, "PUT", "/api/executable-tools", def)
+	receipt := e.executableReceipt("read_logs", `{"type":"object"}`)
+	e.saveExecutableReceipts(nil, []string{receipt})
 	e.want(201, "POST", "/api/profiles", `{"name":"Reader","enabled_executable_tools":["read_logs"]}`)
 	defs, err := e.srv.profileExecutableTools(t.Context(), "Reader")
 	if err != nil {

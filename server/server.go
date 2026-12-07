@@ -412,12 +412,17 @@ func calculateContextWindowSizeFromMsg(msg *generated.Message) uint64 {
 
 // Server manages the HTTP API and active conversations
 type Server struct {
-	modelProviders      *modelproviders.Manager
-	chatGPTPlans        *siwc.Manager
-	db                  *db.DB
-	llmManager          LLMProvider
-	toolSetConfig       claudetool.ToolSetConfig
-	activeConversations map[string]*ConversationManager
+	executableRegistryMu  sync.Mutex
+	executableRegistryRev uint64
+	executableReceiptOnce sync.Once
+	executableReceiptKey  [32]byte
+	executableReceiptErr  error
+	modelProviders        *modelproviders.Manager
+	chatGPTPlans          *siwc.Manager
+	db                    *db.DB
+	llmManager            LLMProvider
+	toolSetConfig         claudetool.ToolSetConfig
+	activeConversations   map[string]*ConversationManager
 	// Serialize fallback delivery with Stop so a late completion cannot
 	// restart a parent whose queue was just cleared.
 	stoppedParents           map[string]bool        // guarded by mu
@@ -2394,6 +2399,18 @@ func (s *Server) StartWithListeners(tcpListener net.Listener, socketPath string)
 	// Start auto-upgrade routine
 	go s.autoUpgradeRoutine()
 	go s.idleRestartRoutine()
+	go func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			select {
+			case <-s.shutdownCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		s.refreshExecutableToolsOnStartup(ctx)
+	}()
 
 	// Get actual port from listener. With -listen-unix the web UI is reachable
 	// only through a Unix socket; there is no port then, and

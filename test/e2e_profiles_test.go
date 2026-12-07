@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"sync"
@@ -472,7 +474,11 @@ func TestE2EProfilesPolicyEditor(t *testing.T) {
 }
 
 func TestE2EProfilesExecutableToolsEditor(t *testing.T) {
-	e2e(t, useful(0), `Executable tools are registered globally and granted explicitly per profile. `+menusOpenModelPickerHow+profilesHow+`Perform these steps in order. 1. Navigate to /new, open Settings and click "Executable tools". Click "Add executable". Fill the textbox named "Name" with "read_logs", "Description" with "Read logs", and "Absolute executable path" with "/bin/cat". Click "Add input", name it "query", and check Required. Click "Add argument" and fill "Argument 1" with "--test". Save. 2. Open the knob, edit profiles, and click "New profile". Name it "E2E executable". The radiogroup named "read_logs" should have Off checked. Click its On radio and save. 3. Edit "E2E executable": its "read_logs" On radio should be checked. Select Off and save. Reopen it: Off should be checked.`, func(s *shelley) {
+	path := filepath.Join(t.TempDir(), "read-logs")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' '{\"name\":\"read_logs\",\"description\":\"Read logs\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e2e(t, useful(0), `Executable tools are registered globally and granted explicitly per profile. `+menusOpenModelPickerHow+profilesHow+`Perform these steps in order. 1. Navigate to /new, open Settings and click "Executable tools". Click "Add executable". Fill "Path on the Shelley host" with "`+path+`". Click "Run --describe"; the preview shows read_logs, Read logs and query. Save. 2. Open the knob, edit profiles, and click "New profile". Name it "E2E executable". The radiogroup named "read_logs" should have Off checked. Click its On radio and save. 3. Edit "E2E executable": its "read_logs" On radio should be checked. Select Off and save. Reopen it: Off should be checked.`, func(s *shelley) {
 		s.device(profilesDesktop)
 	})
 }

@@ -21,6 +21,44 @@ func executableFixture(t *testing.T, script string) ExecutableTool {
 	return ExecutableTool{Name: "read_logs", Description: "Read logs", Path: path, InputSchema: json.RawMessage(`{"type":"object","properties":{"x":{"type":"string"}},"required":["x"],"additionalProperties":false}`)}
 }
 
+func TestDescribeExecutable(t *testing.T) {
+	valid := `{"name":"read_logs","description":"Read logs","input_schema":{"type":"object"}}`
+	d := executableFixture(t, `test "$#" = 1 && test "$1" = --describe && test -z "$(cat)" || exit 1
+printf '%s' '`+valid+`'`)
+	got, err := DescribeExecutable(t.Context(), d.Path)
+	if err != nil || got.Name != "read_logs" {
+		t.Fatalf("descriptor: %+v, %v", got, err)
+	}
+	for _, tc := range []struct{ name, script string }{
+		{"malformed", `printf '{'`},
+		{"extra", `printf '%s' '{"name":"x","description":"x","input_schema":{"type":"object"},"path":"/bin/cat"}'`},
+		{"duplicate", `printf '%s' '{"name":"x","name":"y","description":"x","input_schema":{"type":"object"}}'`},
+		{"trailing", `printf '%s' '` + valid + ` {}'`},
+		{"schema", `printf '%s' '{"name":"x","description":"x","input_schema":{"type":"string"}}'`},
+		{"reserved", `printf '%s' '{"name":"bash","description":"x","input_schema":{"type":"object"}}'`},
+		{"exit", `exit 3`},
+		{"overflow", `yes x`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := executableFixture(t, tc.script)
+			if _, err := DescribeExecutable(t.Context(), d.Path); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+	t.Run("timeout", func(t *testing.T) {
+		d := executableFixture(t, `while :; do :; done`)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if _, err := DescribeExecutable(ctx, d.Path); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+			t.Fatalf("expected timeout: %v", err)
+		}
+	})
+	if _, err := DescribeExecutable(t.Context(), "relative"); err == nil {
+		t.Fatal("expected relative path error")
+	}
+}
+
 func TestExecutableValidation(t *testing.T) {
 	base := executableFixture(t, "cat")
 	for _, tc := range []struct {
@@ -32,6 +70,7 @@ func TestExecutableValidation(t *testing.T) {
 		{"alias", func(d *ExecutableTool) { d.Name = "apply_patch" }},
 		{"parent", func(d *ExecutableTool) { d.Name = "message_parent" }},
 		{"relative path", func(d *ExecutableTool) { d.Path = "tool" }},
+		{"legacy arguments", func(d *ExecutableTool) { d.Args = []string{"--limited"} }},
 		{"description", func(d *ExecutableTool) { d.Description = " " }},
 		{"malformed", func(d *ExecutableTool) { d.InputSchema = json.RawMessage(`{`) }},
 		{"nonobject", func(d *ExecutableTool) { d.InputSchema = json.RawMessage(`{"type":"string"}`) }},
@@ -68,8 +107,7 @@ func TestExecutableValidation(t *testing.T) {
 }
 
 func TestExecutableRun(t *testing.T) {
-	d := executableFixture(t, `printf '%s\n' "$1"; cat; printf 'warning' >&2`)
-	d.Args = []string{"literal argument"}
+	d := executableFixture(t, `printf '%s\n' "$#"; cat; printf 'warning' >&2`)
 	tools, err := NewExecutableTools([]ExecutableTool{d}, func() string { return filepath.Dir(d.Path) })
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +117,7 @@ func TestExecutableRun(t *testing.T) {
 		t.Fatal(out.Error)
 	}
 	display := out.Display.(ExecutableToolDisplay)
-	if display.Kind != "executable_tool" || display.Stdout != "literal argument\n{ \"x\": \"hello\" }" || display.Stderr != "warning" {
+	if display.Kind != "executable_tool" || display.Stdout != "0\n{ \"x\": \"hello\" }" || display.Stderr != "warning" {
 		t.Fatalf("display: %+v", display)
 	}
 	if len(out.LLMContent) != 1 || out.LLMContent[0].Text != display.Stdout {
@@ -135,8 +173,7 @@ func TestExecutableCancelsProcessGroup(t *testing.T) {
 		t.Skip("checks Linux process state")
 	}
 	pidPath := filepath.Join(t.TempDir(), "pid")
-	d := executableFixture(t, `sh -c 'echo $$ > "$1"; while :; do :; done' sh "$1" & wait`)
-	d.Args = []string{pidPath}
+	d := executableFixture(t, `sh -c 'echo $$ > "$1"; while :; do :; done' sh '`+pidPath+`' & wait`)
 	tools, err := NewExecutableTools([]ExecutableTool{d}, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -1585,10 +1585,26 @@ export const mcpServersApi = {
 };
 
 export const executableToolsApi = {
+  async refresh(name: string): Promise<import("../types").ExecutableTool> {
+    return apiJSON("/api/executable-tools/refresh", "Failed to refresh executable", "POST", {
+      name,
+    });
+  },
   async list(): Promise<import("../types").ExecutableTool[]> {
     return apiJSON("/api/executable-tools", "Failed to load executable tools");
   },
-  async save(tools: import("../types").ExecutableTool[]): Promise<void> {
+  async describe(
+    path: string,
+  ): Promise<
+    Pick<import("../types").ExecutableTool, "name" | "description" | "input_schema"> & {
+      receipt: string;
+    }
+  > {
+    return apiJSON("/api/executable-tools/describe", "Failed to describe executable", "POST", {
+      path,
+    });
+  },
+  async save(tools: { keep: string[]; receipts: string[] }): Promise<void> {
     await apiFetch(
       "/api/executable-tools",
       "Failed to save executable tools",

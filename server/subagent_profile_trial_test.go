@@ -45,7 +45,9 @@ func TestSubagentProfileSnapshotAndPermissions(t *testing.T) {
 				useWhen = "An experiment has finished and you need to decide what its results establish or what to test next."
 			}
 			profileBody := map[string]any{"name": profile, "use_when": useWhen, "system_prompt": instructions}
-			e.want(200, "PUT", "/api/executable-tools", `[{"name":"private_reader","description":"private","input_schema":{"type":"object"},"path":"/bin/cat"},{"name":"parent_reader","description":"private","input_schema":{"type":"object"},"path":"/bin/cat"}]`)
+			privateReceipt := e.executableReceipt("private_reader", `{"type":"object"}`)
+			parentReceipt := e.executableReceipt("parent_reader", `{"type":"object"}`)
+			e.saveExecutableReceipts(nil, []string{privateReceipt, parentReceipt})
 			profileBody["enabled_executable_tools"] = []string{"private_reader"}
 			if tc.limited {
 				profileBody["tools_default_off"] = true

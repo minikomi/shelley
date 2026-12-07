@@ -62,6 +62,8 @@ func voicePromptProblem(prompt string) string {
 func (s *Server) registerProfileRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/executable-tools", s.handleGetExecutableTools)
 	api.HandleFunc("PUT /api/executable-tools", s.handlePutExecutableTools)
+	api.HandleFunc("POST /api/executable-tools/describe", s.handleDescribeExecutableTool)
+	api.HandleFunc("POST /api/executable-tools/refresh", s.handleRefreshExecutableTool)
 	api.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	api.HandleFunc("POST /api/profiles", s.handleCreateProfile)
 	api.HandleFunc("PUT /api/profiles/{name}", s.handleUpdateProfile)

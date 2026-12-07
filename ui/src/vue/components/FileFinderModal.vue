@@ -15,7 +15,7 @@
 <template>
   <Modal
     :is-open="isOpen"
-    title="Find file to edit"
+    :title="title || 'Find file to edit'"
     class-name="grp-modal ff-modal"
     @close="emit('close')"
   >
@@ -151,6 +151,7 @@ interface FileMatch {
 }
 
 const props = defineProps<{
+  title?: string;
   isOpen: boolean;
   initialDir: string;
   // initialDir is a stand-in (a recent or default directory) until the

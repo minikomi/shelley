@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -23,7 +24,7 @@ type ExecutableTool struct {
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
 	Path        string          `json:"path"`
-	Args        []string        `json:"args"`
+	Args        []string        `json:"args,omitempty"` // Legacy definitions with arguments cannot run.
 }
 
 var executableName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -56,6 +57,9 @@ func NewExecutableTools(defs []ExecutableTool, workingDir func() string) ([]*llm
 		if !filepath.IsAbs(def.Path) {
 			return nil, fmt.Errorf("executable tool %q path must be absolute", def.Name)
 		}
+		if len(def.Args) != 0 {
+			return nil, fmt.Errorf("executable tool %q has unsupported legacy arguments; remove and rediscover it", def.Name)
+		}
 		var schema jsonschema.Schema
 		if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
 			return nil, fmt.Errorf("executable tool %q schema: %w", def.Name, err)
@@ -69,7 +73,7 @@ func NewExecutableTools(defs []ExecutableTool, workingDir func() string) ([]*llm
 		}
 		d := def
 		d.InputSchema = append(json.RawMessage(nil), def.InputSchema...)
-		d.Args = append([]string(nil), def.Args...)
+
 		tools = append(tools, &llm.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, Run: func(ctx context.Context, input json.RawMessage) llm.ToolOut {
 			display := ExecutableToolDisplay{Kind: "executable_tool", Name: d.Name}
 			fail := func(err error) llm.ToolOut { return llm.ToolOut{Error: err, Display: display} }
@@ -80,7 +84,7 @@ func NewExecutableTools(defs []ExecutableTool, workingDir func() string) ([]*llm
 			if err := resolved.Validate(value); err != nil {
 				return fail(fmt.Errorf("invalid tool input: %w", err))
 			}
-			return runExecutable(ctx, d, input, workingDir, display)
+			return runExecutable(ctx, d.Path, nil, input, workingDir, display)
 		}})
 	}
 	return tools, nil
@@ -95,6 +99,70 @@ type ExecutableToolDisplay struct {
 }
 
 const executableOutputLimit = 65536
+
+// ExecutableDescriptor is the metadata returned by an opt-in discovery run.
+type ExecutableDescriptor struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"input_schema"`
+}
+
+// DescribeExecutable runs only --describe, with empty stdin, under the normal
+// executable output and time limits. It never modifies the registry.
+func DescribeExecutable(ctx context.Context, path string) (ExecutableDescriptor, error) {
+	var descriptor ExecutableDescriptor
+	if !filepath.IsAbs(path) {
+		return descriptor, fmt.Errorf("executable tool path must be absolute")
+	}
+	out := runExecutable(ctx, path, []string{"--describe"}, nil, nil, ExecutableToolDisplay{})
+	if out.Error != nil {
+		return descriptor, out.Error
+	}
+	display := out.Display.(ExecutableToolDisplay)
+	dec := json.NewDecoder(strings.NewReader(display.Stdout))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return descriptor, fmt.Errorf("descriptor must be a JSON object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return descriptor, fmt.Errorf("invalid descriptor: %w", err)
+		}
+		key, ok := token.(string)
+		if !ok || seen[key] {
+			return descriptor, fmt.Errorf("invalid or duplicate descriptor field %q", key)
+		}
+		seen[key] = true
+		switch key {
+		case "name":
+			err = dec.Decode(&descriptor.Name)
+		case "description":
+			err = dec.Decode(&descriptor.Description)
+		case "input_schema":
+			err = dec.Decode(&descriptor.InputSchema)
+		default:
+			return descriptor, fmt.Errorf("unknown descriptor field %q", key)
+		}
+		if err != nil {
+			return descriptor, fmt.Errorf("invalid descriptor field %q: %w", key, err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return descriptor, fmt.Errorf("invalid descriptor: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return descriptor, fmt.Errorf("descriptor must contain exactly one JSON object")
+	}
+	if !seen["name"] || !seen["description"] || !seen["input_schema"] {
+		return descriptor, fmt.Errorf("descriptor requires name, description and input_schema")
+	}
+	if err := ValidateExecutableTools([]ExecutableTool{{Name: descriptor.Name, Description: descriptor.Description, InputSchema: descriptor.InputSchema, Path: path}}); err != nil {
+		return descriptor, err
+	}
+	return descriptor, nil
+}
 
 type executableOutput struct {
 	mu             sync.Mutex
@@ -128,10 +196,10 @@ func (w executableWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func runExecutable(ctx context.Context, d ExecutableTool, input json.RawMessage, workingDir func() string, display ExecutableToolDisplay) llm.ToolOut {
+func runExecutable(ctx context.Context, path string, args []string, input json.RawMessage, workingDir func() string, display ExecutableToolDisplay) llm.ToolOut {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, d.Path, d.Args...)
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
