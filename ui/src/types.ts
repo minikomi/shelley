@@ -217,7 +217,7 @@ export interface ExecutableTool {
 /** A named Settings. Exactly one is the default. */
 export interface Profile extends Settings {
   name: string;
-  executable_tools?: ExecutableTool[];
+  enabled_executable_tools?: string[];
   /** When this profile is appropriate for delegation. */
   use_when?: string;
   default: boolean;

@@ -170,6 +170,15 @@
         <i class="pi pi-server chat-menu-icon" aria-hidden="true" />
         {{ t("mcpServers") }}
       </button>
+      <button
+        class="overflow-menu-item"
+        @click="
+          emit('open-executable-tools');
+          hide();
+        "
+      >
+        <i class="pi pi-server chat-menu-icon" aria-hidden="true" /> Executable tools
+      </button>
       <!-- Drag it to the bookmarks bar, or click for the modal. -->
       <a
         class="overflow-menu-item"
@@ -418,6 +427,7 @@ const emit = defineEmits<{
   (e: "edit-agents-md"): void;
   (e: "edit-file"): void;
   (e: "open-mcp-servers"): void;
+  (e: "open-executable-tools"): void;
   (e: "check-version"): void;
 }>();
 

@@ -64,58 +64,30 @@
         </ToolSettings>
         <h3 class="advanced-settings-header profiles-section-title">Executable tools</h3>
         <p class="profiles-hint">
-          Attached tools are enabled by default, even when other tools default to off. Delegated
-          children never receive them. Only attach executables you trust.
+          Registered in Settings. Off unless granted here; delegated children never receive them.
         </p>
-        <fieldset
-          v-for="(tool, index) in draft.executableTools"
-          :key="tool.id"
-          class="profiles-section executable-editor"
-        >
-          <legend>Executable tool {{ index + 1 }}</legend>
-          <label :for="`executable-name-${tool.id}`">Name</label>
-          <input :id="`executable-name-${tool.id}`" v-model="tool.name" class="profiles-name" />
-          <label :for="`executable-description-${tool.id}`">Description</label>
-          <textarea
-            :id="`executable-description-${tool.id}`"
-            v-model="tool.description"
-            class="profiles-voice"
-            rows="2"
-          />
-          <label :for="`executable-schema-${tool.id}`">JSON schema</label>
-          <textarea
-            :id="`executable-schema-${tool.id}`"
-            v-model="tool.schema"
-            class="profiles-voice"
-            rows="5"
-            spellcheck="false"
-          />
-          <label :for="`executable-path-${tool.id}`">Absolute executable path</label>
-          <input :id="`executable-path-${tool.id}`" v-model="tool.path" class="profiles-name" />
-          <label :for="`executable-args-${tool.id}`">Fixed arguments (JSON string array)</label>
-          <textarea
-            :id="`executable-args-${tool.id}`"
-            v-model="tool.args"
-            class="profiles-voice"
-            rows="2"
-            spellcheck="false"
-          />
-          <Button
-            size="small"
-            severity="secondary"
-            label="Remove"
-            @click="draft.executableTools.splice(index, 1)"
-          />
-        </fieldset>
-        <Button
-          size="small"
-          severity="secondary"
-          label="Attach executable"
-          @click="attachExecutable"
-        />
-        <p v-if="executableToolsProblem" class="profiles-error" role="alert">
-          {{ executableToolsProblem }}
-        </p>
+        <div v-for="tool in executableTools" :key="tool.name" class="tool-override-row">
+          <div class="tool-override-info">
+            <span class="tool-override-name">{{ tool.name }}</span
+            ><span class="tool-override-summary">{{ tool.description }}</span>
+          </div>
+          <div class="tool-override-choices" role="radiogroup" :aria-label="tool.name">
+            <button
+              v-for="on in [true, false]"
+              :key="String(on)"
+              type="button"
+              role="radio"
+              :aria-checked="draft.enabledExecutableTools.includes(tool.name) === on"
+              :class="[
+                'tool-override-choice',
+                { active: draft.enabledExecutableTools.includes(tool.name) === on },
+              ]"
+              @click="setExecutable(tool.name, on)"
+            >
+              {{ on ? "On" : "Off" }}
+            </button>
+          </div>
+        </div>
       </section>
       <section class="profiles-section">
         <h3 class="advanced-settings-header profiles-section-title">Behavior</h3>
@@ -318,7 +290,7 @@ import Modal from "./Modal.vue";
 import ModelPicker from "./ModelPicker.vue";
 import SystemPromptEditor from "./SystemPromptEditor.vue";
 
-import { profilesApi } from "../../services/api";
+import { executableToolsApi, profilesApi } from "../../services/api";
 import { settingsOf, toolOn, useProfiles } from "../composables/profiles";
 import { prettyModelLabels } from "../../utils/modelNames";
 import ToolSettings from "./ToolSettings.vue";
@@ -350,18 +322,8 @@ type Draft = {
   settings: Settings;
   voicePrompt: string;
   useWhen: string;
-  executableTools: ExecutableDraft[];
+  enabledExecutableTools: string[];
 };
-type ExecutableDraft = {
-  id: number;
-  name: string;
-  description: string;
-  schema: string;
-  path: string;
-  args: string;
-};
-let nextExecutableId = 0;
-
 // The server's limit, in characters.
 const VOICE_PROMPT_MAX = 4000;
 
@@ -382,29 +344,11 @@ const labels = computed(() => prettyModelLabels(props.models));
 const title = computed(() =>
   !draft.value ? "Profiles" : draft.value.isNew ? "New profile" : `Profile: ${draft.value.name}`,
 );
-const executableToolsProblem = computed(() => {
-  if (!draft.value) return "";
-  for (const [index, tool] of draft.value.executableTools.entries()) {
-    try {
-      const schema = JSON.parse(tool.schema);
-      if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new Error();
-    } catch {
-      return `Executable tool ${index + 1}: JSON schema must be an object.`;
-    }
-    try {
-      const args = JSON.parse(tool.args);
-      if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) throw new Error();
-    } catch {
-      return `Executable tool ${index + 1}: fixed arguments must be a JSON string array.`;
-    }
-  }
-  return "";
-});
+const executableTools = ref<ExecutableTool[]>([]);
 const canSave = computed(
   () =>
     !!draft.value &&
     !promptProblem.value &&
-    !executableToolsProblem.value &&
     !generating.value &&
     Number.isInteger(draft.value.settings.idle_compaction_minutes) &&
     draft.value.settings.idle_compaction_minutes >= 0 &&
@@ -423,7 +367,11 @@ watch(
     error.value = "";
     draft.value = null;
 
-    reloadProfiles().catch((err) => (error.value = String(err)));
+    Promise.all([reloadProfiles(), executableToolsApi.list()])
+      .then(([, tools]) => {
+        executableTools.value = tools;
+      })
+      .catch((err) => (error.value = String(err)));
   },
   { immediate: true },
 );
@@ -441,8 +389,8 @@ function summarize(s: Profile): string {
   if (s.tools_default_off) parts.push("tools default off");
   const tools = Object.entries(s.tool_overrides);
   if (tools.length) parts.push(tools.map(([name, v]) => `${name} ${v}`).join(", "));
-  if (s.executable_tools?.length)
-    parts.push(`executable tools: ${s.executable_tools.map((tool) => tool.name).join(", ")}`);
+  if (s.enabled_executable_tools?.length)
+    parts.push(`executable tools: ${s.enabled_executable_tools.join(", ")}`);
   if (s.compact_nudge_tokens && toolOn(s.tool_overrides, COMPACT_IN_PLACE_TOOL, props.tools)) {
     parts.push(`compaction nudge ${s.compact_nudge_tokens / 1000}k`);
   }
@@ -490,26 +438,14 @@ function edit(p: Profile | null) {
     settings: { ...settings, tool_overrides: { ...settings.tool_overrides } },
     voicePrompt: p?.voice_prompt ?? "",
     useWhen: p?.use_when ?? "",
-    executableTools: (from?.executable_tools ?? []).map((tool) => ({
-      id: nextExecutableId++,
-      name: tool.name,
-      description: tool.description,
-      schema: JSON.stringify(tool.input_schema, null, 2),
-      path: tool.path,
-      args: JSON.stringify(tool.args ?? [], null, 2),
-    })),
+    enabledExecutableTools: [...(p?.enabled_executable_tools ?? [])],
   };
 }
 
-function attachExecutable() {
-  draft.value!.executableTools.push({
-    id: nextExecutableId++,
-    name: "",
-    description: "",
-    schema: '{"type":"object","properties":{}}',
-    path: "",
-    args: "[]",
-  });
+function setExecutable(name: string, on: boolean) {
+  const d = draft.value!;
+  d.enabledExecutableTools = d.enabledExecutableTools.filter((n) => n !== name);
+  if (on) d.enabledExecutableTools.push(name);
 }
 
 function emptySettings(): Settings {
@@ -564,17 +500,10 @@ async function save() {
   const d = draft.value!;
   const name = d.name.trim();
   const voicePrompt = d.voicePrompt.trim();
-  const executableTools: ExecutableTool[] = d.executableTools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: JSON.parse(tool.schema),
-    path: tool.path,
-    args: JSON.parse(tool.args),
-  }));
   const saved = await run(() =>
     d.isNew
-      ? profilesApi.create(name, d.settings, voicePrompt, d.useWhen, executableTools)
-      : profilesApi.update(name, d.settings, voicePrompt, d.useWhen, executableTools),
+      ? profilesApi.create(name, d.settings, voicePrompt, d.useWhen, d.enabledExecutableTools)
+      : profilesApi.update(name, d.settings, voicePrompt, d.useWhen, d.enabledExecutableTools),
   );
   if (!saved) return;
   // Unless another edit has begun meanwhile.
@@ -584,18 +513,6 @@ async function save() {
 </script>
 
 <style scoped>
-.executable-editor {
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
-  margin-bottom: 0.75rem;
-  padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-}
-.executable-editor button {
-  justify-self: start;
-}
 .profiles-section-title small {
   font-weight: normal;
 }

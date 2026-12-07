@@ -35,18 +35,18 @@ type Profile struct {
 	// VoicePrompt is how the profile's voice calls speak; "" means no
 	// persona. It belongs to the profile, not its Settings: conversations
 	// don't copy it, and a call reads the current one.
-	VoicePrompt     string                      `json:"voice_prompt"`
-	UseWhen         string                      `json:"use_when"`
-	ExecutableTools []claudetool.ExecutableTool `json:"executable_tools"`
+	VoicePrompt            string   `json:"voice_prompt"`
+	UseWhen                string   `json:"use_when"`
+	EnabledExecutableTools []string `json:"enabled_executable_tools"`
 }
 
 // storedProfile is a profile's settings column: its Settings and voice prompt.
 type storedProfile struct {
 	Settings
-	VoicePrompt     string                      `json:"voice_prompt,omitempty"`
-	UseWhen         string                      `json:"use_when,omitempty"`
-	AutoToolPins    []string                    `json:"auto_tool_pins,omitempty"`
-	ExecutableTools []claudetool.ExecutableTool `json:"executable_tools,omitempty"`
+	VoicePrompt            string   `json:"voice_prompt,omitempty"`
+	UseWhen                string   `json:"use_when,omitempty"`
+	AutoToolPins           []string `json:"auto_tool_pins,omitempty"`
+	EnabledExecutableTools []string `json:"enabled_executable_tools,omitempty"`
 }
 
 const maxVoicePromptRunes = 4000
@@ -60,6 +60,8 @@ func voicePromptProblem(prompt string) string {
 }
 
 func (s *Server) registerProfileRoutes(api *http.ServeMux) {
+	api.HandleFunc("GET /api/executable-tools", s.handleGetExecutableTools)
+	api.HandleFunc("PUT /api/executable-tools", s.handlePutExecutableTools)
 	api.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	api.HandleFunc("POST /api/profiles", s.handleCreateProfile)
 	api.HandleFunc("PUT /api/profiles/{name}", s.handleUpdateProfile)
@@ -84,9 +86,9 @@ func profileFromRow(row generated.Profile) (Profile, error) {
 	p.Settings = stored.Settings
 	p.VoicePrompt = stored.VoicePrompt
 	p.UseWhen = stored.UseWhen
-	p.ExecutableTools = stored.ExecutableTools
-	if p.ExecutableTools == nil {
-		p.ExecutableTools = []claudetool.ExecutableTool{}
+	p.EnabledExecutableTools = stored.EnabledExecutableTools
+	if p.EnabledExecutableTools == nil {
+		p.EnabledExecutableTools = []string{}
 	}
 	return p, nil
 }
@@ -114,7 +116,17 @@ func (s *Server) profileExecutableTools(ctx context.Context, name string) ([]cla
 	if err != nil {
 		return nil, err
 	}
-	return p.ExecutableTools, nil
+	defs, err := s.executableTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var enabled []claudetool.ExecutableTool
+	for _, d := range defs {
+		if slices.Contains(p.EnabledExecutableTools, d.Name) {
+			enabled = append(enabled, d)
+		}
+	}
+	return enabled, nil
 }
 
 func (s *Server) getDefaultProfile(ctx context.Context) (Profile, error) {
@@ -198,8 +210,8 @@ func (e profileEcho) problem(p Profile) string {
 	)
 }
 
-func encodeProfile(st Settings, voicePrompt, useWhen string, tools []claudetool.ExecutableTool) string {
-	b, err := json.Marshal(storedProfile{Settings: st, VoicePrompt: voicePrompt, UseWhen: useWhen, ExecutableTools: tools})
+func encodeProfile(st Settings, voicePrompt, useWhen string, tools []string) string {
+	b, err := json.Marshal(storedProfile{Settings: st, VoicePrompt: voicePrompt, UseWhen: useWhen, EnabledExecutableTools: tools})
 	if err != nil {
 		panic(err) // Settings always marshals.
 	}
@@ -213,9 +225,9 @@ func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		profileEcho
 		Settings
-		VoicePrompt     string                      `json:"voice_prompt"`
-		UseWhen         string                      `json:"use_when"`
-		ExecutableTools []claudetool.ExecutableTool `json:"executable_tools"`
+		VoicePrompt            string   `json:"voice_prompt"`
+		UseWhen                string   `json:"use_when"`
+		EnabledExecutableTools []string `json:"enabled_executable_tools"`
 	}
 	if !decodeStrict(w, r, &body) {
 		return
@@ -235,15 +247,19 @@ func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
-	if err := claudetool.ValidateExecutableTools(body.ExecutableTools); err != nil {
+
+	var row generated.Profile
+	err := s.db.QueriesTx(r.Context(), func(q *generated.Queries) (err error) {
+		if err = validateExecutableGrants(r.Context(), q, body.EnabledExecutableTools); err != nil {
+			return err
+		}
+		row, err = q.CreateProfile(r.Context(), generated.CreateProfileParams{Name: body.Name, Settings: encodeProfile(body.Settings, body.VoicePrompt, strings.TrimSpace(body.UseWhen), body.EnabledExecutableTools)})
+		return err
+	})
+	if errors.Is(err, errExecutableGrant) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	var row generated.Profile
-	err := s.db.QueriesTx(r.Context(), func(q *generated.Queries) (err error) {
-		row, err = q.CreateProfile(r.Context(), generated.CreateProfileParams{Name: body.Name, Settings: encodeProfile(body.Settings, body.VoicePrompt, strings.TrimSpace(body.UseWhen), body.ExecutableTools)})
-		return err
-	})
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, fmt.Sprintf("profile %q already exists", body.Name), http.StatusConflict)
 		return
@@ -267,10 +283,10 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		profileEcho
 		Settings
-		ToolsDefaultOff *bool                        `json:"tools_default_off"`
-		VoicePrompt     *string                      `json:"voice_prompt"`
-		UseWhen         *string                      `json:"use_when"`
-		ExecutableTools *[]claudetool.ExecutableTool `json:"executable_tools"`
+		ToolsDefaultOff        *bool     `json:"tools_default_off"`
+		VoicePrompt            *string   `json:"voice_prompt"`
+		UseWhen                *string   `json:"use_when"`
+		EnabledExecutableTools *[]string `json:"enabled_executable_tools"`
 	}
 	if !decodeStrict(w, r, &body) {
 		return
@@ -300,13 +316,9 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	voicePrompt := existing.VoicePrompt
 	useWhen := existing.UseWhen
-	tools := existing.ExecutableTools
-	if body.ExecutableTools != nil {
-		tools = *body.ExecutableTools
-	}
-	if err := claudetool.ValidateExecutableTools(tools); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	tools := existing.EnabledExecutableTools
+	if body.EnabledExecutableTools != nil {
+		tools = *body.EnabledExecutableTools
 	}
 	if body.UseWhen != nil {
 		useWhen = strings.TrimSpace(*body.UseWhen)
@@ -325,15 +337,22 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
-	if existing.Settings.equal(st) && existing.VoicePrompt == voicePrompt && existing.UseWhen == useWhen && reflect.DeepEqual(existing.ExecutableTools, tools) {
+	if existing.Settings.equal(st) && existing.VoicePrompt == voicePrompt && existing.UseWhen == useWhen && reflect.DeepEqual(existing.EnabledExecutableTools, tools) {
 		writeJSON(w, http.StatusOK, existing)
 		return
 	}
 	var row generated.Profile
 	err = s.db.QueriesTx(r.Context(), func(q *generated.Queries) (err error) {
+		if err = validateExecutableGrants(r.Context(), q, tools); err != nil {
+			return err
+		}
 		row, err = q.UpdateProfile(r.Context(), generated.UpdateProfileParams{Name: name, Settings: encodeProfile(st, voicePrompt, useWhen, tools)})
 		return err
 	})
+	if errors.Is(err, errExecutableGrant) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, fmt.Sprintf("profile %q not found", name), http.StatusNotFound)
 		return

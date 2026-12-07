@@ -2715,6 +2715,9 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 		cancel()
 		return fmt.Errorf("profile executable tools: %w", err)
 	}
+	if cm.server != nil {
+		cm.server.guardExecutableTools(toolSet.Tools(), conversationOpts.Profile, executableTools)
+	}
 	var nudger *contextNudger
 	if claudetool.IsToolEnabled(claudetool.CompactInPlaceName, toolSetConfig.ToolOverrides, toolSetConfig.DisableAllTools) &&
 		!conversationOpts.DisableCompactNudges {

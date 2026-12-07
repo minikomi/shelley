@@ -145,11 +145,16 @@ func (cm *ConversationManager) prepareProfileTurn(ctx context.Context, message l
 		cm.mu.Unlock()
 		tools := claudetool.NewToolSet(ctx, cfg)
 		defer tools.Cleanup()
-		if err := tools.AddExecutableTools(profile.ExecutableTools, cfg.Secrets); err != nil {
+		defs, err := cm.server.profileExecutableTools(ctx, profile.Name)
+		if err != nil {
+			return err
+		}
+		if err := tools.AddExecutableTools(defs, cfg.Secrets); err != nil {
 			return fmt.Errorf("profile executable tools: %w", err)
 		}
 		turn.LLM, turn.ModelID = service, profile.Model
 		turn.Tools = tools.Tools()
+		cm.server.guardExecutableTools(turn.Tools, profile.Name, defs)
 		turn.System = []llm.SystemContent{{Text: prompt.text}}
 		turn.CurrentSystem = nil
 		turn.ThinkingLevel = llm.ParseThinkingLevel(profile.ThinkingLevel)

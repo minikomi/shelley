@@ -1584,6 +1584,19 @@ export const mcpServersApi = {
   },
 };
 
+export const executableToolsApi = {
+  async list(): Promise<import("../types").ExecutableTool[]> {
+    return apiJSON("/api/executable-tools", "Failed to load executable tools");
+  },
+  async save(tools: import("../types").ExecutableTool[]): Promise<void> {
+    await apiFetch(
+      "/api/executable-tools",
+      "Failed to save executable tools",
+      sendJSON("PUT", tools),
+    );
+  },
+};
+
 export const profilesApi = {
   async list(): Promise<Profile[]> {
     return apiJSON("/api/profiles", "Failed to load profiles");
@@ -1595,7 +1608,7 @@ export const profilesApi = {
     settings: Settings,
     voicePrompt?: string,
     useWhen?: string,
-    executableTools?: import("../types").ExecutableTool[],
+    enabledExecutableTools?: string[],
   ): Promise<Profile> {
     const response = await apiFetch(
       "/api/profiles",
@@ -1605,7 +1618,7 @@ export const profilesApi = {
         ...settings,
         voice_prompt: voicePrompt,
         use_when: useWhen,
-        executable_tools: executableTools,
+        enabled_executable_tools: enabledExecutableTools,
       }),
     );
     return response.json();
@@ -1615,7 +1628,7 @@ export const profilesApi = {
     settings: Settings,
     voicePrompt?: string,
     useWhen?: string,
-    executableTools?: import("../types").ExecutableTool[],
+    enabledExecutableTools?: string[],
   ): Promise<Profile> {
     const response = await apiFetch(
       `/api/profiles/${encodeURIComponent(name)}`,
@@ -1624,7 +1637,7 @@ export const profilesApi = {
         ...settings,
         voice_prompt: voicePrompt,
         use_when: useWhen,
-        executable_tools: executableTools,
+        enabled_executable_tools: enabledExecutableTools,
       }),
     );
     return response.json();

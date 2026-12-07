@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"shelley.exe.dev/claudetool"
 	"shelley.exe.dev/db/generated"
 	"shelley.exe.dev/llm"
 )
@@ -53,13 +54,14 @@ func TestProfileExecutableToolsLifecycle(t *testing.T) {
 	e := newProfileEnv(t)
 	e.srv.llmManager.(*twoModelLLMManager).use(executableCallService{e.ps})
 	tool := `[{"name":"read_logs","description":"read","input_schema":{"type":"object","properties":{"query":{"type":"string"}}},"path":"/bin/cat","args":[]}]`
-	e.want(201, "POST", "/api/profiles", `{"name":"RolloutReader","tools_default_off":true,"executable_tools":`+tool+`}`)
-	e.want(400, "POST", "/api/profiles", `{"name":"Bad","executable_tools":[{"name":"bash","description":"x","input_schema":{"type":"object"},"path":"/bin/cat"}]}`)
-	if len(e.profiles()["RolloutReader"].ExecutableTools) != 1 {
+	e.want(200, "PUT", "/api/executable-tools", tool)
+	e.want(201, "POST", "/api/profiles", `{"name":"RolloutReader","tools_default_off":true,"enabled_executable_tools":["read_logs"]}`)
+	e.want(400, "POST", "/api/profiles", `{"name":"Bad","enabled_executable_tools":["missing"]}`)
+	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 1 {
 		t.Fatal("profile did not persist tools")
 	}
 	e.want(200, "PUT", "/api/profiles/RolloutReader", `{"tools_default_off":true}`)
-	if len(e.profiles()["RolloutReader"].ExecutableTools) != 1 {
+	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 1 {
 		t.Fatal("omitted tools were erased")
 	}
 	start := fmt.Sprintf(`{"message":"invoke executable","cwd":%q,"conversation_options":{"profile":"RolloutReader"}}`, t.TempDir())
@@ -105,7 +107,37 @@ func TestProfileExecutableToolsLifecycle(t *testing.T) {
 	chat("invoke executable", "Tool 'read_logs' not found", true)
 	e.want(200, "POST", "/api/conversation/"+id+"/settings", `{"profile":"RolloutReader"}`)
 	chat("invoke executable", `{"query":"hello"}`, false)
-	e.want(200, "PUT", "/api/profiles/RolloutReader", `{"tools_default_off":true,"executable_tools":[]}`)
+	e.want(200, "PUT", "/api/profiles/RolloutReader", `{"tools_default_off":true,"enabled_executable_tools":[]}`)
 	chat("invoke executable", "Tool 'read_logs' not found", true)
 	e.want(400, "POST", "/api/conversation/"+id+"/settings", `{"executable_tools":`+tool+`}`)
+	e.want(200, "PUT", "/api/profiles/RolloutReader", `{"tools_default_off":true,"enabled_executable_tools":["read_logs"]}`)
+	e.want(200, "PUT", "/api/executable-tools", `[]`)
+	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 0 {
+		t.Fatal("registry deletion did not revoke grants")
+	}
+	e.want(200, "PUT", "/api/executable-tools", tool)
+	if len(e.profiles()["RolloutReader"].EnabledExecutableTools) != 0 {
+		t.Fatal("recreated tool revived grant")
+	}
+	chat("invoke executable", "Tool 'read_logs' not found", true)
+}
+
+func TestProfileExecutableStaleCall(t *testing.T) {
+	e := newProfileEnv(t)
+	def := `[{"name":"read_logs","description":"read","input_schema":{"type":"object"},"path":"/bin/cat"}]`
+	e.want(200, "PUT", "/api/executable-tools", def)
+	e.want(201, "POST", "/api/profiles", `{"name":"Reader","enabled_executable_tools":["read_logs"]}`)
+	defs, err := e.srv.profileExecutableTools(t.Context(), "Reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := claudetool.NewExecutableTools(defs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.guardExecutableTools(tools, "Reader", defs)
+	e.want(200, "PUT", "/api/profiles/Reader", `{"enabled_executable_tools":[]}`)
+	if out := tools[0].Run(t.Context(), json.RawMessage(`{}`)); out.Error == nil {
+		t.Fatal("revoked tool ran")
+	}
 }

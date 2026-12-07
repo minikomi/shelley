@@ -99,6 +99,7 @@
           @edit-agents-md="showAgentsMdEditor = true"
           @edit-file="props.onOpenFileFinder?.()"
           @open-mcp-servers="props.onOpenMcpServersModal?.()"
+          @open-executable-tools="props.onOpenExecutableToolsModal?.()"
           @check-version="openVersionModal"
         >
           <template v-if="isMobile" #models="{ hide }">
@@ -179,7 +180,6 @@
         </ChatOverflowMenu>
       </div>
     </div>
-
 
     <ProjectHeader
       :conversation-id="conversationId"
@@ -313,7 +313,9 @@
                   <span class="generation-context-icon" aria-hidden="true">⚡</span>
                   <span class="generation-context-copy">
                     <span class="generation-context-label">Profile:</span>
-                    <span class="msg-modelchange-chip msg-modelchange-to">+{{ conversationOptions.subagent_profile }}</span>
+                    <span class="msg-modelchange-chip msg-modelchange-to"
+                      >+{{ conversationOptions.subagent_profile }}</span
+                    >
                   </span>
                 </div>
                 <ModelBar
@@ -1263,6 +1265,7 @@ const props = withDefaults(
     cwdSyncTrigger?: number;
     onOpenModelsModal?: (mode?: "manage" | "add") => void;
     onOpenMcpServersModal?: () => void;
+    onOpenExecutableToolsModal?: () => void;
     onOpenFileFinder?: () => void;
     onOpenCommandPalette?: () => void;
     ephemeralTerminals: EphemeralTerminal[];
@@ -2671,7 +2674,12 @@ const knob = computed<SettingsKnob>(() => {
       availableTools.value,
     ).filter((c) => !(c.kind === "tool" && c.name === COMPACT_IN_PLACE_TOOL) && c.kind !== "nudge"),
     autoCompaction: {
-      on: toolOn(settings.tool_overrides, COMPACT_IN_PLACE_TOOL, availableTools.value, conversationNoTools.value),
+      on: toolOn(
+        settings.tool_overrides,
+        COMPACT_IN_PLACE_TOOL,
+        availableTools.value,
+        conversationNoTools.value,
+      ),
       nudge: settings.compact_nudge_tokens || DEFAULT_COMPACT_NUDGE_TOKENS,
       needed: settings.idle_compaction_minutes > 0,
     },
@@ -2679,7 +2687,12 @@ const knob = computed<SettingsKnob>(() => {
     // explicit "on" stays.
     setAutoCompaction: (on) =>
       changeToolSettings((s) =>
-        toolOn(s.tool_overrides, COMPACT_IN_PLACE_TOOL, availableTools.value, conversationNoTools.value) === on
+        toolOn(
+          s.tool_overrides,
+          COMPACT_IN_PLACE_TOOL,
+          availableTools.value,
+          conversationNoTools.value,
+        ) === on
           ? null
           : {
               tool_overrides: withTool(
@@ -2708,7 +2721,7 @@ const knob = computed<SettingsKnob>(() => {
         settingsOf(settings, p),
         undefined,
         undefined,
-        p?.executable_tools,
+        p?.enabled_executable_tools,
       );
       await reloadProfiles();
       // The settings are now this profile's; this only relabels them.
@@ -7336,7 +7349,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-
 .rename-suggest {
   margin-right: auto;
 }
