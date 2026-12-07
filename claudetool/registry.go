@@ -36,7 +36,9 @@ var ToolRegistry = []ToolInfo{
 
 // ToolInfoByName returns registry metadata for a tool.
 func ToolInfoByName(name string) (ToolInfo, bool) {
-	name = registeredToolName(name)
+	if name == ApplyPatchName {
+		name = PatchName
+	}
 	for _, tool := range ToolRegistry {
 		if tool.Name == name {
 			return tool, true
@@ -45,21 +47,14 @@ func ToolInfoByName(name string) (ToolInfo, bool) {
 	return ToolInfo{}, false
 }
 
-func registeredToolName(name string) string {
-	switch name {
-	case ApplyPatchName:
-		return PatchName
-	case messageParentName:
-		return subagentName
-	}
-	return name
-}
-
 // IsToolEnabled reports whether a tool with the given name is enabled for a
 // conversation given the override map and a global "disable all" flag.
 // overrides maps tool name to "on" or "off"; any other value is ignored.
 func IsToolEnabled(name string, overrides map[string]string, disableAll bool) bool {
-	name = registeredToolName(name)
+	tool, known := ToolInfoByName(name)
+	if known {
+		name = tool.Name
+	}
 	switch overrides[name] {
 	case "on":
 		return true
@@ -69,10 +64,8 @@ func IsToolEnabled(name string, overrides map[string]string, disableAll bool) bo
 	if disableAll {
 		return false
 	}
-	for _, t := range ToolRegistry {
-		if t.Name == name {
-			return t.DefaultOn
-		}
+	if known {
+		return tool.DefaultOn
 	}
 	// Unknown tool: be permissive (forward-compat for tool registry lag).
 	return true
