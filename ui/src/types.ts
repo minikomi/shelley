@@ -206,9 +206,18 @@ export interface LiveSettings {
   progress_updates: boolean;
 }
 
+export interface ExecutableTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  path: string;
+  args: string[];
+}
+
 /** A named Settings. Exactly one is the default. */
 export interface Profile extends Settings {
   name: string;
+  executable_tools?: ExecutableTool[];
   /** When this profile is appropriate for delegation. */
   use_when?: string;
   default: boolean;

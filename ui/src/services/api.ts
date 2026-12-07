@@ -1595,6 +1595,7 @@ export const profilesApi = {
     settings: Settings,
     voicePrompt?: string,
     useWhen?: string,
+    executableTools?: import("../types").ExecutableTool[],
   ): Promise<Profile> {
     const response = await apiFetch(
       "/api/profiles",
@@ -1604,6 +1605,7 @@ export const profilesApi = {
         ...settings,
         voice_prompt: voicePrompt,
         use_when: useWhen,
+        executable_tools: executableTools,
       }),
     );
     return response.json();
@@ -1613,11 +1615,17 @@ export const profilesApi = {
     settings: Settings,
     voicePrompt?: string,
     useWhen?: string,
+    executableTools?: import("../types").ExecutableTool[],
   ): Promise<Profile> {
     const response = await apiFetch(
       `/api/profiles/${encodeURIComponent(name)}`,
       "Failed to save profile",
-      sendJSON("PUT", { ...settings, voice_prompt: voicePrompt, use_when: useWhen }),
+      sendJSON("PUT", {
+        ...settings,
+        voice_prompt: voicePrompt,
+        use_when: useWhen,
+        executable_tools: executableTools,
+      }),
     );
     return response.json();
   },

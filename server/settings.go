@@ -544,6 +544,7 @@ func (cm *ConversationManager) ApplySettings(ctx context.Context, models []Model
 	ctx = context.WithoutCancel(ctx)
 	marker, regenerate, reload := settingsMarker(opts, from, to, models)
 	reload = reload || to.ToolsDefaultOff != from.ToolsDefaultOff
+	reload = reload || (cm.role == roleTopLevel && from.Profile != to.Profile)
 	if marker != nil {
 		marker.Previous = &from
 	}

@@ -2703,7 +2703,13 @@ const knob = computed<SettingsKnob>(() => {
       await reloadProfiles();
     },
     saveAsProfile: async (name) => {
-      await profilesApi.create(name, settingsOf(settings, p));
+      await profilesApi.create(
+        name,
+        settingsOf(settings, p),
+        undefined,
+        undefined,
+        p?.executable_tools,
+      );
       await reloadProfiles();
       // The settings are now this profile's; this only relabels them.
       await useProfile(name);

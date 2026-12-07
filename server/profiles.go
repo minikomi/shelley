@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"shelley.exe.dev/claudetool"
 	"shelley.exe.dev/db"
 	"shelley.exe.dev/db/generated"
 )
@@ -33,16 +35,18 @@ type Profile struct {
 	// VoicePrompt is how the profile's voice calls speak; "" means no
 	// persona. It belongs to the profile, not its Settings: conversations
 	// don't copy it, and a call reads the current one.
-	VoicePrompt string `json:"voice_prompt"`
-	UseWhen     string `json:"use_when"`
+	VoicePrompt     string                      `json:"voice_prompt"`
+	UseWhen         string                      `json:"use_when"`
+	ExecutableTools []claudetool.ExecutableTool `json:"executable_tools"`
 }
 
 // storedProfile is a profile's settings column: its Settings and voice prompt.
 type storedProfile struct {
 	Settings
-	VoicePrompt  string   `json:"voice_prompt,omitempty"`
-	UseWhen      string   `json:"use_when,omitempty"`
-	AutoToolPins []string `json:"auto_tool_pins,omitempty"`
+	VoicePrompt     string                      `json:"voice_prompt,omitempty"`
+	UseWhen         string                      `json:"use_when,omitempty"`
+	AutoToolPins    []string                    `json:"auto_tool_pins,omitempty"`
+	ExecutableTools []claudetool.ExecutableTool `json:"executable_tools,omitempty"`
 }
 
 const maxVoicePromptRunes = 4000
@@ -80,6 +84,10 @@ func profileFromRow(row generated.Profile) (Profile, error) {
 	p.Settings = stored.Settings
 	p.VoicePrompt = stored.VoicePrompt
 	p.UseWhen = stored.UseWhen
+	p.ExecutableTools = stored.ExecutableTools
+	if p.ExecutableTools == nil {
+		p.ExecutableTools = []claudetool.ExecutableTool{}
+	}
 	return p, nil
 }
 
@@ -93,6 +101,20 @@ func (s *Server) getProfile(ctx context.Context, name string) (Profile, error) {
 		return Profile{}, err
 	}
 	return profileFromRow(row)
+}
+
+func (s *Server) profileExecutableTools(ctx context.Context, name string) ([]claudetool.ExecutableTool, error) {
+	if name == "" {
+		return nil, nil
+	}
+	p, err := s.getProfile(ctx, name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.ExecutableTools, nil
 }
 
 func (s *Server) getDefaultProfile(ctx context.Context) (Profile, error) {
@@ -176,8 +198,8 @@ func (e profileEcho) problem(p Profile) string {
 	)
 }
 
-func encodeProfile(st Settings, voicePrompt, useWhen string) string {
-	b, err := json.Marshal(storedProfile{Settings: st, VoicePrompt: voicePrompt, UseWhen: useWhen})
+func encodeProfile(st Settings, voicePrompt, useWhen string, tools []claudetool.ExecutableTool) string {
+	b, err := json.Marshal(storedProfile{Settings: st, VoicePrompt: voicePrompt, UseWhen: useWhen, ExecutableTools: tools})
 	if err != nil {
 		panic(err) // Settings always marshals.
 	}
@@ -191,8 +213,9 @@ func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		profileEcho
 		Settings
-		VoicePrompt string `json:"voice_prompt"`
-		UseWhen     string `json:"use_when"`
+		VoicePrompt     string                      `json:"voice_prompt"`
+		UseWhen         string                      `json:"use_when"`
+		ExecutableTools []claudetool.ExecutableTool `json:"executable_tools"`
 	}
 	if !decodeStrict(w, r, &body) {
 		return
@@ -212,9 +235,13 @@ func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	if err := claudetool.ValidateExecutableTools(body.ExecutableTools); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var row generated.Profile
 	err := s.db.QueriesTx(r.Context(), func(q *generated.Queries) (err error) {
-		row, err = q.CreateProfile(r.Context(), generated.CreateProfileParams{Name: body.Name, Settings: encodeProfile(body.Settings, body.VoicePrompt, strings.TrimSpace(body.UseWhen))})
+		row, err = q.CreateProfile(r.Context(), generated.CreateProfileParams{Name: body.Name, Settings: encodeProfile(body.Settings, body.VoicePrompt, strings.TrimSpace(body.UseWhen), body.ExecutableTools)})
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -240,9 +267,10 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		profileEcho
 		Settings
-		ToolsDefaultOff *bool   `json:"tools_default_off"`
-		VoicePrompt     *string `json:"voice_prompt"`
-		UseWhen         *string `json:"use_when"`
+		ToolsDefaultOff *bool                        `json:"tools_default_off"`
+		VoicePrompt     *string                      `json:"voice_prompt"`
+		UseWhen         *string                      `json:"use_when"`
+		ExecutableTools *[]claudetool.ExecutableTool `json:"executable_tools"`
 	}
 	if !decodeStrict(w, r, &body) {
 		return
@@ -272,6 +300,14 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	voicePrompt := existing.VoicePrompt
 	useWhen := existing.UseWhen
+	tools := existing.ExecutableTools
+	if body.ExecutableTools != nil {
+		tools = *body.ExecutableTools
+	}
+	if err := claudetool.ValidateExecutableTools(tools); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if body.UseWhen != nil {
 		useWhen = strings.TrimSpace(*body.UseWhen)
 	}
@@ -289,13 +325,13 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
-	if existing.Settings.equal(st) && existing.VoicePrompt == voicePrompt && existing.UseWhen == useWhen {
+	if existing.Settings.equal(st) && existing.VoicePrompt == voicePrompt && existing.UseWhen == useWhen && reflect.DeepEqual(existing.ExecutableTools, tools) {
 		writeJSON(w, http.StatusOK, existing)
 		return
 	}
 	var row generated.Profile
 	err = s.db.QueriesTx(r.Context(), func(q *generated.Queries) (err error) {
-		row, err = q.UpdateProfile(r.Context(), generated.UpdateProfileParams{Name: name, Settings: encodeProfile(st, voicePrompt, useWhen)})
+		row, err = q.UpdateProfile(r.Context(), generated.UpdateProfileParams{Name: name, Settings: encodeProfile(st, voicePrompt, useWhen, tools)})
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {

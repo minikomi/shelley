@@ -470,3 +470,9 @@ func TestE2EProfilesPolicyEditor(t *testing.T) {
 		s.device(profilesDesktop)
 	})
 }
+
+func TestE2EProfilesExecutableToolsEditor(t *testing.T) {
+	e2e(t, useful(0), `Executable tool definitions are attached to a profile and survive reopening. `+menusOpenModelPickerHow+profilesHow+`Perform these steps in order. 1. Navigate to /new, open the knob, edit profiles, then click "New profile". Name it "E2E executable". 2. Click "Attach executable". Fill the textbox named "Name" inside the fieldset named "Executable tool 1" with "read_logs", "Description" with "Read logs", "Absolute executable path" with "/bin/cat", and "Fixed arguments (JSON string array)" with "not JSON": Save should be disabled and the dialog should contain "fixed arguments must be a JSON string array". 3. Fill "Fixed arguments (JSON string array)" with [] and save. 4. Edit the row "E2E executable": the textbox named "Name" should have value "read_logs" and the textbox named "Absolute executable path" value "/bin/cat". 5. Click "Remove" and save. Edit the row again: the textbox named "Absolute executable path" should not exist.`, func(s *shelley) {
+		s.device(profilesDesktop)
+	})
+}

@@ -62,13 +62,69 @@
             </div>
           </div>
         </ToolSettings>
+        <h3 class="advanced-settings-header profiles-section-title">Executable tools</h3>
+        <p class="profiles-hint">
+          Attached tools are enabled by default, even when other tools default to off. Delegated
+          children never receive them. Only attach executables you trust.
+        </p>
+        <fieldset
+          v-for="(tool, index) in draft.executableTools"
+          :key="tool.id"
+          class="profiles-section executable-editor"
+        >
+          <legend>Executable tool {{ index + 1 }}</legend>
+          <label :for="`executable-name-${tool.id}`">Name</label>
+          <input :id="`executable-name-${tool.id}`" v-model="tool.name" class="profiles-name" />
+          <label :for="`executable-description-${tool.id}`">Description</label>
+          <textarea
+            :id="`executable-description-${tool.id}`"
+            v-model="tool.description"
+            class="profiles-voice"
+            rows="2"
+          />
+          <label :for="`executable-schema-${tool.id}`">JSON schema</label>
+          <textarea
+            :id="`executable-schema-${tool.id}`"
+            v-model="tool.schema"
+            class="profiles-voice"
+            rows="5"
+            spellcheck="false"
+          />
+          <label :for="`executable-path-${tool.id}`">Absolute executable path</label>
+          <input :id="`executable-path-${tool.id}`" v-model="tool.path" class="profiles-name" />
+          <label :for="`executable-args-${tool.id}`">Fixed arguments (JSON string array)</label>
+          <textarea
+            :id="`executable-args-${tool.id}`"
+            v-model="tool.args"
+            class="profiles-voice"
+            rows="2"
+            spellcheck="false"
+          />
+          <Button
+            size="small"
+            severity="secondary"
+            label="Remove"
+            @click="draft.executableTools.splice(index, 1)"
+          />
+        </fieldset>
+        <Button
+          size="small"
+          severity="secondary"
+          label="Attach executable"
+          @click="attachExecutable"
+        />
+        <p v-if="executableToolsProblem" class="profiles-error" role="alert">
+          {{ executableToolsProblem }}
+        </p>
       </section>
       <section class="profiles-section">
         <h3 class="advanced-settings-header profiles-section-title">Behavior</h3>
         <div class="profiles-row">
           <div class="profiles-row-text">
             <label for="profiles-idle">Compact when idle</label>
-            <span class="profiles-hint">Once, after this long idle. Needs auto compaction. 0 = off.</span>
+            <span class="profiles-hint"
+              >Once, after this long idle. Needs auto compaction. 0 = off.</span
+            >
           </div>
           <span class="profiles-num">
             <input
@@ -133,12 +189,7 @@
       <section class="profiles-section">
         <label class="advanced-settings-header" for="profiles-use-when">Use when</label>
         <p class="profiles-hint">Describe when an agent should delegate work to this profile.</p>
-        <textarea
-          id="profiles-use-when"
-          v-model="draft.useWhen"
-          class="profiles-voice"
-          rows="3"
-        />
+        <textarea id="profiles-use-when" v-model="draft.useWhen" class="profiles-voice" rows="3" />
       </section>
       <section class="profiles-section">
         <h3 class="advanced-settings-header profiles-section-title">System prompt</h3>
@@ -274,7 +325,7 @@ import ToolSettings from "./ToolSettings.vue";
 import { COMPACT_IN_PLACE_TOOL } from "./autoCompaction";
 import { serverDefaultModel } from "./selectedModel";
 import { normalizeThinkingLevelForModel, type ThinkingLevel } from "./thinkingLevel";
-import type { Model, Profile, Settings, TemplateProblem } from "../../types";
+import type { ExecutableTool, Model, Profile, Settings, TemplateProblem } from "../../types";
 
 const props = defineProps<{
   isOpen: boolean;
@@ -293,7 +344,23 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ (e: "close"): void }>();
 
-type Draft = { isNew: boolean; name: string; settings: Settings; voicePrompt: string; useWhen: string };
+type Draft = {
+  isNew: boolean;
+  name: string;
+  settings: Settings;
+  voicePrompt: string;
+  useWhen: string;
+  executableTools: ExecutableDraft[];
+};
+type ExecutableDraft = {
+  id: number;
+  name: string;
+  description: string;
+  schema: string;
+  path: string;
+  args: string;
+};
+let nextExecutableId = 0;
 
 // The server's limit, in characters.
 const VOICE_PROMPT_MAX = 4000;
@@ -315,10 +382,29 @@ const labels = computed(() => prettyModelLabels(props.models));
 const title = computed(() =>
   !draft.value ? "Profiles" : draft.value.isNew ? "New profile" : `Profile: ${draft.value.name}`,
 );
+const executableToolsProblem = computed(() => {
+  if (!draft.value) return "";
+  for (const [index, tool] of draft.value.executableTools.entries()) {
+    try {
+      const schema = JSON.parse(tool.schema);
+      if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new Error();
+    } catch {
+      return `Executable tool ${index + 1}: JSON schema must be an object.`;
+    }
+    try {
+      const args = JSON.parse(tool.args);
+      if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) throw new Error();
+    } catch {
+      return `Executable tool ${index + 1}: fixed arguments must be a JSON string array.`;
+    }
+  }
+  return "";
+});
 const canSave = computed(
   () =>
     !!draft.value &&
     !promptProblem.value &&
+    !executableToolsProblem.value &&
     !generating.value &&
     Number.isInteger(draft.value.settings.idle_compaction_minutes) &&
     draft.value.settings.idle_compaction_minutes >= 0 &&
@@ -344,7 +430,7 @@ watch(
 watch(profiles, () => (pending.value = null));
 watch(draft, () => (error.value = ""), { deep: true });
 
-function summarize(s: Settings): string {
+function summarize(s: Profile): string {
   // Unset model and reasoning resolve to the server's and the model's
   // defaults.
   const model = s.model || defaultModel;
@@ -355,10 +441,9 @@ function summarize(s: Settings): string {
   if (s.tools_default_off) parts.push("tools default off");
   const tools = Object.entries(s.tool_overrides);
   if (tools.length) parts.push(tools.map(([name, v]) => `${name} ${v}`).join(", "));
-  if (
-    s.compact_nudge_tokens &&
-    toolOn(s.tool_overrides, COMPACT_IN_PLACE_TOOL, props.tools)
-  ) {
+  if (s.executable_tools?.length)
+    parts.push(`executable tools: ${s.executable_tools.map((tool) => tool.name).join(", ")}`);
+  if (s.compact_nudge_tokens && toolOn(s.tool_overrides, COMPACT_IN_PLACE_TOOL, props.tools)) {
     parts.push(`compaction nudge ${s.compact_nudge_tokens / 1000}k`);
   }
   if (s.idle_compaction_minutes) parts.push(`idle compaction ${s.idle_compaction_minutes} min`);
@@ -405,7 +490,26 @@ function edit(p: Profile | null) {
     settings: { ...settings, tool_overrides: { ...settings.tool_overrides } },
     voicePrompt: p?.voice_prompt ?? "",
     useWhen: p?.use_when ?? "",
+    executableTools: (from?.executable_tools ?? []).map((tool) => ({
+      id: nextExecutableId++,
+      name: tool.name,
+      description: tool.description,
+      schema: JSON.stringify(tool.input_schema, null, 2),
+      path: tool.path,
+      args: JSON.stringify(tool.args ?? [], null, 2),
+    })),
   };
+}
+
+function attachExecutable() {
+  draft.value!.executableTools.push({
+    id: nextExecutableId++,
+    name: "",
+    description: "",
+    schema: '{"type":"object","properties":{}}',
+    path: "",
+    args: "[]",
+  });
 }
 
 function emptySettings(): Settings {
@@ -460,10 +564,17 @@ async function save() {
   const d = draft.value!;
   const name = d.name.trim();
   const voicePrompt = d.voicePrompt.trim();
+  const executableTools: ExecutableTool[] = d.executableTools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: JSON.parse(tool.schema),
+    path: tool.path,
+    args: JSON.parse(tool.args),
+  }));
   const saved = await run(() =>
     d.isNew
-      ? profilesApi.create(name, d.settings, voicePrompt, d.useWhen)
-      : profilesApi.update(name, d.settings, voicePrompt, d.useWhen),
+      ? profilesApi.create(name, d.settings, voicePrompt, d.useWhen, executableTools)
+      : profilesApi.update(name, d.settings, voicePrompt, d.useWhen, executableTools),
   );
   if (!saved) return;
   // Unless another edit has begun meanwhile.
@@ -473,5 +584,19 @@ async function save() {
 </script>
 
 <style scoped>
-.profiles-section-title small { font-weight: normal; }
+.executable-editor {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+}
+.executable-editor button {
+  justify-self: start;
+}
+.profiles-section-title small {
+  font-weight: normal;
+}
 </style>

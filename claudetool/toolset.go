@@ -4,6 +4,7 @@ package claudetool
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -168,12 +169,36 @@ type ToolSet struct {
 	tools      []*llm.Tool
 	cleanup    func()
 	wd         *MutableWorkingDir
+	hostWD     *MutableWorkingDir
 	gitTracker *gitstate.Tracker
 }
 
 // Tools returns the tools in this set.
 func (ts *ToolSet) Tools() []*llm.Tool {
 	return ts.tools
+}
+
+// AddExecutableTools adds profile-owned tools after normal filtering. Errors
+// are returned before the set is changed.
+func (ts *ToolSet) AddExecutableTools(defs []ExecutableTool, secrets Secrets) error {
+	tools, err := NewExecutableTools(defs, ts.hostWD.Get)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]bool, len(ts.tools))
+	for _, tool := range ts.tools {
+		names[tool.Name] = true
+	}
+	for _, tool := range tools {
+		if names[tool.Name] {
+			return fmt.Errorf("executable tool %q collides with an existing tool", tool.Name)
+		}
+	}
+	if secrets != nil {
+		tools = redactTools(tools, secrets)
+	}
+	ts.tools = append(ts.tools, tools...)
+	return nil
 }
 
 // Cleanup releases resources held by the tools (e.g., browser).
@@ -410,6 +435,7 @@ func NewToolSet(ctx context.Context, cfg ToolSetConfig) *ToolSet {
 		tools:      tools,
 		cleanup:    cleanup,
 		wd:         wd,
+		hostWD:     hostWD,
 		gitTracker: gitTracker,
 	}
 }

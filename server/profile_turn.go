@@ -145,6 +145,9 @@ func (cm *ConversationManager) prepareProfileTurn(ctx context.Context, message l
 		cm.mu.Unlock()
 		tools := claudetool.NewToolSet(ctx, cfg)
 		defer tools.Cleanup()
+		if err := tools.AddExecutableTools(profile.ExecutableTools, cfg.Secrets); err != nil {
+			return fmt.Errorf("profile executable tools: %w", err)
+		}
 		turn.LLM, turn.ModelID = service, profile.Model
 		turn.Tools = tools.Tools()
 		turn.System = []llm.SystemContent{{Text: prompt.text}}

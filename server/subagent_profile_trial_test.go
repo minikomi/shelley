@@ -45,6 +45,9 @@ func TestSubagentProfileSnapshotAndPermissions(t *testing.T) {
 				useWhen = "An experiment has finished and you need to decide what its results establish or what to test next."
 			}
 			profileBody := map[string]any{"name": profile, "use_when": useWhen, "system_prompt": instructions}
+			profileBody["executable_tools"] = []map[string]any{{
+				"name": "private_reader", "description": "private", "input_schema": map[string]any{"type": "object"}, "path": "/bin/cat",
+			}}
 			if tc.limited {
 				profileBody["tools_default_off"] = true
 				profileBody["tool_overrides"] = map[string]string{"compact_in_place": "off"}
@@ -54,6 +57,7 @@ func TestSubagentProfileSnapshotAndPermissions(t *testing.T) {
 			profileJSON, _ := json.Marshal(profileBody)
 			e.want(201, "POST", "/api/profiles", string(profileJSON))
 			e.want(201, "POST", "/api/profiles", `{"name":"Restricted","use_when":"restrict tools","tools_default_off":true,"tool_overrides":{"subagent":"on"}}`)
+			e.want(200, "PUT", "/api/profiles/Default", `{"executable_tools":[{"name":"parent_reader","description":"private","input_schema":{"type":"object"},"path":"/bin/cat"}]}`)
 			message := "echo: parent turn"
 			if tc.restricted {
 				message = "+Restricted echo: parent turn"
@@ -110,6 +114,12 @@ func TestSubagentProfileSnapshotAndPermissions(t *testing.T) {
 			}
 			child := children[0]
 			call := held.waitCall(t, parentMessage(parent, prompt))
+			if requestHasTool(call.request, "private_reader") {
+				t.Fatal("child received executable tool from delegated profile")
+			}
+			if requestHasTool(call.request, "parent_reader") {
+				t.Fatal("child inherited parent's executable tool")
+			}
 			if (!tc.noProfile && !strings.Contains(systemText(call.request), instructions)) || !strings.Contains(systemText(call.request), "message_parent") || !requestHasTool(call.request, "message_parent") {
 				t.Fatalf("child lost profile or reporting: %s", systemText(call.request))
 			}

@@ -1,0 +1,5 @@
+{"service":"payments","rollout_id":"42","time":"09:00","event":"canary_started","version":"2.8","traffic_percent":5}
+{"service":"payments","rollout_id":"42","time":"09:03","event":"health_gate_failed","reason":"payment authorizations timed out","timeout_percent":8,"maximum_percent":1}
+{"service":"payments","rollout_id":"42","time":"09:04","event":"rolled_back","restored_version":"2.7"}
+{"service":"payments","rollout_id":"42","time":"09:07","event":"healthy","timeout_percent":0.2}
+{"service":"inventory","rollout_id":"42","time":"10:00","event":"completed"}

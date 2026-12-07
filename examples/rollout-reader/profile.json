@@ -1,0 +1,18 @@
+{
+  "name": "RolloutReader",
+  "system_prompt": "Use read_logs to explain what happened. Cite the reported events and distinguish evidence from speculation.",
+  "tools_default_off": true,
+  "tool_overrides": {"bash": "off", "compact_in_place": "off"},
+  "executable_tools": [{
+    "name": "read_logs",
+    "description": "Read the events for one payments rollout from the sample log.",
+    "input_schema": {
+      "type": "object",
+      "properties": {"rollout_id": {"type": "string"}},
+      "required": ["rollout_id"],
+      "additionalProperties": false
+    },
+    "path": "/opt/shelley-tools/read-logs",
+    "args": ["--service", "payments"]
+  }]
+}
