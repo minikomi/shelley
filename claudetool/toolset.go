@@ -348,6 +348,8 @@ func NewToolSet(ctx context.Context, cfg ToolSetConfig) *ToolSet {
 			ToolsDefaultOff:      cfg.DisableAllTools,
 			ToolOverrides:        cfg.ToolOverrides,
 			DBPath:               cfg.DBPath,
+			llmProvider:          cfg.LLMProvider,
+			enableBrowser:        cfg.EnableBrowser,
 		}
 	}
 
@@ -416,7 +418,7 @@ func NewToolSet(ctx context.Context, cfg ToolSetConfig) *ToolSet {
 	// The subagent description lists the tools a profile's child could get, so it comes last.
 	if subagentTool != nil {
 		for _, t := range tools {
-			if !topLevelOnlyTool(t.Name) {
+			if !topLevelOnlyTool(t.Name) && t.Name != "browser" && t.Name != "read_image" && !t.ServerSide {
 				subagentTool.childToolNames = append(subagentTool.childToolNames, t.Name)
 			}
 		}

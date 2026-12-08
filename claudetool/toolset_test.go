@@ -46,6 +46,54 @@ func (m *mockLLMProvider) GetWorkhorseService(modelID string) (llm.Service, erro
 
 func (m *mockService) SupportsImages() bool { return true }
 
+type specialistModelProvider struct{ mockLLMProvider }
+
+func (specialistModelProvider) GetService(modelID string) (llm.Service, error) {
+	return &specialistModelService{capable: modelID == "specialist"}, nil
+}
+
+type specialistModelService struct {
+	mockService
+	capable bool
+}
+
+func (specialistModelService) Provider() string                    { return "openai" }
+func (s specialistModelService) SupportsImages() bool              { return s.capable }
+func (s specialistModelService) SupportsServerSideWebSearch() bool { return s.capable }
+
+func TestSubagentCatalogUsesChildModelCapabilities(t *testing.T) {
+	runner := &mockSubagentRunner{profiles: []SubagentProfile{
+		{Name: "Specialist", ModelID: "specialist"},
+		{Name: "Inherited", ModelID: "parent"},
+		{Name: "OptedOut", ModelID: "specialist", ToolOverrides: map[string]string{"web_search": "off", "read_image": "off"}},
+	}}
+	ts := NewToolSet(t.Context(), ToolSetConfig{
+		LLMProvider: &specialistModelProvider{}, ModelID: "parent", EnableBrowser: true,
+		ParentConversationID: "parent", SubagentRunner: runner, MaxSubagentDepth: 1,
+		DisableAllTools: true, ToolOverrides: map[string]string{"subagent": "on"},
+	})
+	t.Cleanup(ts.Cleanup)
+	tools := ts.ToolsForTurn(t.Context())
+	if len(tools) != 1 || tools[0].Name != "subagent" {
+		t.Fatalf("parent tools = %v, want only subagent", tools)
+	}
+	for _, profile := range runner.profiles {
+		_, entry, ok := strings.Cut(tools[0].Description, "\n"+profile.Name+"\n  - Tools available: ")
+		if !ok {
+			t.Fatalf("missing profile %s", profile.Name)
+		}
+		entry, _, _ = strings.Cut(entry, "\n")
+		for _, tool := range []string{"web_search", "read_image"} {
+			if got, want := strings.Contains(entry, tool), profile.Name == "Specialist"; got != want {
+				t.Errorf("%s: presence of %s = %v, want %v (%s)", profile.Name, tool, got, want, entry)
+			}
+		}
+		if !strings.Contains(entry, "message_parent") || strings.Contains(entry, "subagent") {
+			t.Errorf("%s: wrong child-only or nesting tools: %s", profile.Name, entry)
+		}
+	}
+}
+
 func TestNewToolSet_DefaultWorkingDir(t *testing.T) {
 	provider := &mockLLMProvider{}
 
