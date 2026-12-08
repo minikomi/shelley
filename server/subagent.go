@@ -75,9 +75,12 @@ func (r *SubagentRunner) PrepareSubagent(ctx context.Context, slug, parentID, cw
 			if opts.Kind == "" {
 				saved := opts.SubagentParentToolPolicy
 				if saved == nil {
-					return fmt.Errorf("subagent %q has no saved parent tool settings; use a new slug", slug)
-				}
-				if !claudetool.SameSubagentToolPolicy(saved.Overrides, saved.DefaultOff, overrides, toolsDefaultOff) {
+					var child claudetool.ToolSetConfig
+					applyToolOptions(&child, *opts)
+					if tool := claudetool.SubagentToolPolicyConflict(child.ToolOverrides, child.DisableAllTools, overrides, toolsDefaultOff); tool != "" {
+						return fmt.Errorf("subagent %q can use %s, which the parent does not allow; use a new slug", slug, tool)
+					}
+				} else if !claudetool.SameSubagentToolPolicy(saved.Overrides, saved.DefaultOff, overrides, toolsDefaultOff) {
 					return fmt.Errorf("parent tool settings changed since subagent %q was created; use a new slug", slug)
 				}
 			}

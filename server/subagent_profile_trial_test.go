@@ -73,11 +73,23 @@ func TestSubagentReuseRequiresSameParentToolPolicy(t *testing.T) {
 	if newCall := held.waitCall(t, parentMessage(parent, "new assignment")); requestHasTool(newCall.request, "bash") {
 		t.Fatal("new child did not inherit changed policy")
 	}
-	if _, err := e.database.CreateSubagentConversation(ctx, "older-child", parent.ConversationID, &cwd); err != nil {
+	legacy, err := e.database.CreateSubagentConversation(ctx, "older-child", parent.ConversationID, &cwd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out := run(ctx, json.RawMessage(`{"slug":"older-child","prompt":"legacy assignment"}`)); out.Error == nil || !strings.Contains(out.Error.Error(), "no saved parent tool settings") {
-		t.Fatalf("child without policy snapshot: got %v, want saved-settings error", out.Error)
+	if out := run(ctx, json.RawMessage(`{"slug":"older-child","prompt":"blocked legacy assignment"}`)); out.Error == nil || !strings.Contains(out.Error.Error(), "can use bash, which the parent does not allow; use a new slug") {
+		t.Fatalf("legacy child with conflicting policy: got %v, want new-slug error", out.Error)
+	}
+	tool.ToolOverrides = map[string]string{"read_code": "on"}
+	out := run(ctx, json.RawMessage(`{"slug":"older-child","prompt":"allowed legacy assignment"}`))
+	if out.Error != nil {
+		t.Fatal(out.Error)
+	}
+	if got := out.Display.(claudetool.SubagentDisplayData).ConversationID; got != legacy.ConversationID {
+		t.Fatalf("legacy child was replaced: got %s, want %s", got, legacy.ConversationID)
+	}
+	if call := held.waitCall(t, parentMessage(parent, "allowed legacy assignment")); requestHasTool(call.request, "read_code") {
+		t.Fatal("reusing legacy child granted the parent's extra tool")
 	}
 }
 

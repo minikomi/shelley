@@ -96,6 +96,16 @@ func SameSubagentToolPolicy(before map[string]string, beforeDefaultOff bool, aft
 	return true
 }
 
+// SubagentToolPolicyConflict returns a tool allowed for the child but not the parent.
+func SubagentToolPolicyConflict(child map[string]string, childDefaultOff bool, parent map[string]string, parentDefaultOff bool) string {
+	for _, t := range ToolRegistry {
+		if !topLevelOnlyTool(t.Name) && IsToolEnabled(t.Name, child, childDefaultOff) && !IsToolEnabled(t.Name, parent, parentDefaultOff) {
+			return t.Name
+		}
+	}
+	return ""
+}
+
 // FilterTools returns only the tools that are enabled under the given overrides.
 func FilterTools(tools []*llm.Tool, overrides map[string]string, disableAll bool) []*llm.Tool {
 	out := make([]*llm.Tool, 0, len(tools))
