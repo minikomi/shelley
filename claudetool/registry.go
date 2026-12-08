@@ -85,6 +85,17 @@ func topLevelOnlyTool(name string) bool {
 	return false
 }
 
+// SameSubagentToolPolicy reports whether the registered tools a child can
+// inherit have the same enabled states under both parent policies.
+func SameSubagentToolPolicy(before map[string]string, beforeDefaultOff bool, after map[string]string, afterDefaultOff bool) bool {
+	for _, t := range ToolRegistry {
+		if !topLevelOnlyTool(t.Name) && IsToolEnabled(t.Name, before, beforeDefaultOff) != IsToolEnabled(t.Name, after, afterDefaultOff) {
+			return false
+		}
+	}
+	return true
+}
+
 // FilterTools returns only the tools that are enabled under the given overrides.
 func FilterTools(tools []*llm.Tool, overrides map[string]string, disableAll bool) []*llm.Tool {
 	out := make([]*llm.Tool, 0, len(tools))

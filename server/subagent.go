@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+
 	"net/http"
 	"strings"
 
@@ -71,8 +72,18 @@ func (r *SubagentRunner) PrepareSubagent(ctx context.Context, slug, parentID, cw
 			if name != "" && name != opts.SubagentProfile {
 				return fmt.Errorf("cannot change an existing subagent's profile")
 			}
+			if opts.Kind == "" {
+				saved := opts.SubagentParentToolPolicy
+				if saved == nil {
+					return fmt.Errorf("subagent %q has no saved parent tool settings; use a new slug", slug)
+				}
+				if !claudetool.SameSubagentToolPolicy(saved.Overrides, saved.DefaultOff, overrides, toolsDefaultOff) {
+					return fmt.Errorf("parent tool settings changed since subagent %q was created; use a new slug", slug)
+				}
+			}
 			return nil
 		}
+		opts.SubagentParentToolPolicy = &db.SubagentParentToolPolicy{DefaultOff: toolsDefaultOff, Overrides: overrides}
 		if name != "" {
 			row, err := q.GetProfile(ctx, name)
 			if err != nil {

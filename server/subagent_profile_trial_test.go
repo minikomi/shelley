@@ -24,6 +24,63 @@ func TestProfileSnippet(t *testing.T) {
 	}
 }
 
+func TestSubagentReuseRequiresSameParentToolPolicy(t *testing.T) {
+	e := newProfileEnv(t)
+	held := newHeldLLMService()
+	e.srv.llmManager.(*twoModelLLMManager).use(held)
+	t.Cleanup(func() { stopActiveConversationLoops(e.srv) })
+	ctx := t.Context()
+	cwd := t.TempDir()
+	parent, err := e.database.CreateConversation(ctx, nil, true, &cwd, nil, db.ConversationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := NewSubagentRunner(e.srv)
+	tool := &claudetool.SubagentTool{
+		ParentConversationID: parent.ConversationID,
+		WorkingDir:           claudetool.NewMutableWorkingDir(cwd),
+		Runner:               runner,
+	}
+	run := tool.Tool().Run
+	if out := run(ctx, json.RawMessage(`{"slug":"review","prompt":"first assignment"}`)); out.Error != nil {
+		t.Fatal(out.Error)
+	}
+	held.waitCall(t, parentMessage(parent, "first assignment"))
+	children, err := e.database.GetSubagents(ctx, parent.ConversationID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children = %v, err = %v", children, err)
+	}
+	child := children[0]
+	for _, overrides := range []map[string]string{nil, {"message_user": "on"}, {"bash": "on"}} {
+		if id, _, _, _, _, err := runner.PrepareSubagent(ctx, "review", parent.ConversationID, cwd, "", false, overrides); err != nil || id != child.ConversationID {
+			t.Fatalf("equivalent policy %v should reuse %s, got %s: %v", overrides, child.ConversationID, id, err)
+		}
+	}
+	tool.ToolOverrides = map[string]string{"bash": "off"}
+	before := len(listMessages(t, e.database, child.ConversationID))
+	if out := run(ctx, json.RawMessage(`{"slug":"review","prompt":"blocked assignment"}`)); out.Error == nil || !strings.Contains(out.Error.Error(), "use a new slug") {
+		t.Fatalf("changed policy: got %v, want new-slug error", out.Error)
+	}
+	if queued, err := e.database.GetQueuedMessages(ctx, child.ConversationID); err != nil || len(queued) != 0 {
+		t.Fatalf("rejected assignment changed queue: %v, %v", queued, err)
+	}
+	if got := len(listMessages(t, e.database, child.ConversationID)); got != before {
+		t.Fatalf("rejected assignment changed message count: %d -> %d", before, got)
+	}
+	if out := run(ctx, json.RawMessage(`{"slug":"review-new","prompt":"new assignment"}`)); out.Error != nil {
+		t.Fatal(out.Error)
+	}
+	if newCall := held.waitCall(t, parentMessage(parent, "new assignment")); requestHasTool(newCall.request, "bash") {
+		t.Fatal("new child did not inherit changed policy")
+	}
+	if _, err := e.database.CreateSubagentConversation(ctx, "older-child", parent.ConversationID, &cwd); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(ctx, json.RawMessage(`{"slug":"older-child","prompt":"legacy assignment"}`)); out.Error == nil || !strings.Contains(out.Error.Error(), "no saved parent tool settings") {
+		t.Fatalf("child without policy snapshot: got %v, want saved-settings error", out.Error)
+	}
+}
+
 // Exercise the actual advertised tool and inspect the child's first request,
 // not just the stored settings. Profile tool restrictions must never replace
 // those of the parent turn that delegated the work.
