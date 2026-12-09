@@ -951,6 +951,8 @@ func TestProfileRoundTrip(t *testing.T) {
 	e := newProfileEnv(t)
 	p := e.profiles()["Default"]
 	p.ThinkingLevel = "low"
+	// Grants are a separate conditional write, not a read-only echo.
+	p.EnabledExecutableTools = nil
 	body, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -104,6 +105,7 @@ type ConversationManager struct {
 	listIntegrations    integrationLister
 	toolSet             *claudetool.ToolSet // created per-conversation when loop starts
 	turnToolConfig      claudetool.ToolSetConfig
+	turnExecutableTools []claudetool.ExecutableTool
 	profileMention      func(context.Context, string) (*Profile, error)
 	profileModelService func(string) (llm.Service, error)
 	profileTurn         bool // guarded by mu; the current turn has an override
@@ -1763,7 +1765,36 @@ func (cm *ConversationManager) finishPendingDrainPass(done chan struct{}) bool {
 // returns the service and model it followed to, or nil. It must precede the
 // lifecycle lock, which applying settings takes.
 func (cm *ConversationManager) takeProfileEdits(ctx context.Context) (llm.Service, string, error) {
-	return cm.server.followProfile(ctx, cm)
+	svc, model, err := cm.server.followProfile(ctx, cm)
+	if err != nil {
+		return svc, model, err
+	}
+	cm.mu.Lock()
+	role, profile, running := cm.role, cm.conversationOptions.Profile, cm.agentWorking
+	opts := cm.conversationOptions
+	old := cm.turnExecutableTools
+	hasLoop := cm.loop != nil
+	cm.mu.Unlock()
+	if role != roleTopLevel || running || !hasLoop {
+		return svc, model, nil
+	}
+	tools, err := cm.server.profileExecutableTools(ctx, profile)
+	if err != nil {
+		return nil, "", err
+	}
+	tools = permittedExecutableTools(tools, opts)
+	if !reflect.DeepEqual(old, tools) {
+		err = cm.resetLoopAfter(true, func() error {
+			if cm.IsAgentWorking() {
+				return errAgentWorking
+			}
+			return nil
+		})
+		if errors.Is(err, errAgentWorking) {
+			err = nil
+		}
+	}
+	return svc, model, err
 }
 
 // drainPendingMessagesOwned performs one drain pass. The caller owns draining.
@@ -2606,6 +2637,16 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 	}
 	cm.mu.Unlock()
 
+	var executableTools []claudetool.ExecutableTool
+	executableProfile := conversationOpts.Profile
+	if role == roleTopLevel && cm.server != nil {
+		executableTools, err = cm.server.profileExecutableTools(context.Background(), executableProfile)
+		if err != nil {
+			return err
+		}
+		executableTools = permittedExecutableTools(executableTools, conversationOpts)
+	}
+
 	// Load conversation history fresh from the database. This is the canonical
 	// read — Hydrate only handles metadata and system prompt generation.
 	// Reading here ensures we always see messages added asynchronously
@@ -2684,6 +2725,14 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 
 	toolSetConfig.UserChat, toolSetConfig.Slack = cm.chats(conversationOpts)
 	toolSet := claudetool.NewToolSet(processCtx, toolSetConfig)
+	if err := toolSet.AddExecutableTools(executableTools, toolSetConfig.Secrets); err != nil {
+		toolSet.Cleanup()
+		cancel()
+		return fmt.Errorf("profile executable tools: %w", err)
+	}
+	if cm.server != nil {
+		cm.server.guardExecutableTools(toolSet.Tools(), executableProfile, executableTools)
+	}
 	var nudger *contextNudger
 	if claudetool.IsToolEnabled(claudetool.CompactInPlaceName, toolSetConfig.ToolOverrides, toolSetConfig.DisableAllTools) &&
 		!conversationOpts.DisableCompactNudges {
@@ -2832,6 +2881,7 @@ func (cm *ConversationManager) ensureLoopLocked(service llm.Service, modelID str
 	cm.loopSourceRevision = sourceRevision
 	cm.toolSet = toolSet
 	cm.turnToolConfig = toolSetConfig
+	cm.turnExecutableTools = executableTools
 	// The cwd was read at the top of this function and baked into the toolset,
 	// but building one takes a while (DB reads, tool construction) and none of
 	// that happens under cm.mu — a SetCwd could have landed in between. It would

@@ -203,6 +203,8 @@ func runServe(global GlobalConfig, args []string) {
 	systemdActivation := fs.Bool("systemd-activation", false, "Use systemd socket activation (listen on fd from systemd)")
 	listenUnix := fs.String("listen-unix", "", "Serve the web UI on this Unix socket instead of a TCP port (-port is ignored)")
 	requireHeader := fs.String("require-header", "", "Require this header on all API requests (e.g., X-Exedev-Userid)")
+	executableDir := fs.String("executable-tools-dir", "", "Root-owned directory of approved host executables (disabled when empty)")
+	executableOperator := fs.String("executable-tools-operator", "", "Exact authenticated -require-header value allowed to manage executable tools")
 	socketPath := fs.String("socket", client.DefaultSocketPath(), "Path to Unix socket for local CLI client access (set to 'none' to disable)")
 	banner := fs.String("banner", "", "If set, shows this text in a banner at the top of the UI (useful for marking demo instances)")
 	userWaitingBackgroundAfter := fs.Duration("bash-user-waiting-background-after", claudetool.DefaultBashUserWaitingBackgroundAfter,
@@ -214,6 +216,16 @@ func runServe(global GlobalConfig, args []string) {
 	}
 
 	logger := setupLogging(global.Debug)
+	executablePolicy, err := claudetool.NewExecutablePolicy(*executableDir)
+	if err != nil {
+		logger.Error("Invalid executable tools directory", "error", err)
+		os.Exit(2)
+	}
+	if (executablePolicy == nil) != (*executableOperator == "") ||
+		executablePolicy != nil && (*requireHeader == "" || os.Geteuid() == 0) {
+		logger.Error("Executable tools require a directory, an authenticated proxy header and operator, and a non-root Shelley process")
+		os.Exit(2)
+	}
 	if err := server.ReapInheritedChildren(); err != nil {
 		logger.Error("Failed to reap processes left by the previous binary", "error", err)
 	}
@@ -268,6 +280,12 @@ func runServe(global GlobalConfig, args []string) {
 
 	// Create server
 	svr := server.NewServer(database, llmManager, toolSetConfig, logger, global.PredictableOnly, llmConfig.DefaultModel, *requireHeader)
+	if executablePolicy != nil {
+		if err := svr.ConfigureExecutableTools(executablePolicy, *executableOperator); err != nil {
+			logger.Error("Could not configure executable tools", "error", err)
+			os.Exit(2)
+		}
+	}
 	svr.SetModelRefresher(llmConfig.RefreshBuiltModels)
 	svr.SetModelCatalogRefresher(llmConfig.RefreshModelCatalog, llmConfig.ModelDiscoveryIncomplete)
 	svr.SetModelProviderManager(providerManager)

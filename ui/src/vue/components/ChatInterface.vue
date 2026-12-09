@@ -99,6 +99,7 @@
           @edit-agents-md="showAgentsMdEditor = true"
           @edit-file="props.onOpenFileFinder?.()"
           @open-mcp-servers="props.onOpenMcpServersModal?.()"
+
           @check-version="openVersionModal"
         >
           <template v-if="isMobile" #models="{ hide }">
@@ -179,7 +180,6 @@
         </ChatOverflowMenu>
       </div>
     </div>
-
 
     <ProjectHeader
       :conversation-id="conversationId"
@@ -1264,6 +1264,7 @@ const props = withDefaults(
     cwdSyncTrigger?: number;
     onOpenModelsModal?: (mode?: "manage" | "add") => void;
     onOpenMcpServersModal?: () => void;
+
     onOpenFileFinder?: () => void;
     onOpenCommandPalette?: () => void;
     ephemeralTerminals: EphemeralTerminal[];
@@ -2672,7 +2673,12 @@ const knob = computed<SettingsKnob>(() => {
       availableTools.value,
     ).filter((c) => !(c.kind === "tool" && c.name === COMPACT_IN_PLACE_TOOL) && c.kind !== "nudge"),
     autoCompaction: {
-      on: toolOn(settings.tool_overrides, COMPACT_IN_PLACE_TOOL, availableTools.value, conversationNoTools.value),
+      on: toolOn(
+        settings.tool_overrides,
+        COMPACT_IN_PLACE_TOOL,
+        availableTools.value,
+        conversationNoTools.value,
+      ),
       nudge: settings.compact_nudge_tokens || DEFAULT_COMPACT_NUDGE_TOKENS,
       needed: settings.idle_compaction_minutes > 0,
     },
@@ -2680,7 +2686,12 @@ const knob = computed<SettingsKnob>(() => {
     // explicit "on" stays.
     setAutoCompaction: (on) =>
       changeToolSettings((s) =>
-        toolOn(s.tool_overrides, COMPACT_IN_PLACE_TOOL, availableTools.value, conversationNoTools.value) === on
+        toolOn(
+          s.tool_overrides,
+          COMPACT_IN_PLACE_TOOL,
+          availableTools.value,
+          conversationNoTools.value,
+        ) === on
           ? null
           : {
               tool_overrides: withTool(
@@ -7331,7 +7342,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-
 .rename-suggest {
   margin-right: auto;
 }

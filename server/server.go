@@ -412,12 +412,17 @@ func calculateContextWindowSizeFromMsg(msg *generated.Message) uint64 {
 
 // Server manages the HTTP API and active conversations
 type Server struct {
-	modelProviders      *modelproviders.Manager
-	chatGPTPlans        *siwc.Manager
-	db                  *db.DB
-	llmManager          LLMProvider
-	toolSetConfig       claudetool.ToolSetConfig
-	activeConversations map[string]*ConversationManager
+	executableRegistryMu  sync.Mutex
+	executableRegistryRev uint64
+	executableReceiptOnce sync.Once
+	executableReceiptKey  [32]byte
+	executableReceiptErr  error
+	modelProviders        *modelproviders.Manager
+	chatGPTPlans          *siwc.Manager
+	db                    *db.DB
+	llmManager            LLMProvider
+	toolSetConfig         claudetool.ToolSetConfig
+	activeConversations   map[string]*ConversationManager
 	// Serialize fallback delivery with Stop so a late completion cannot
 	// restart a parent whose queue was just cleared.
 	stoppedParents           map[string]bool        // guarded by mu
@@ -431,6 +436,8 @@ type Server struct {
 	predictableOnly          bool
 	defaultModel             string
 	requireHeader            string
+	executableToolPath       func(string) error
+	executableToolsAdmin     func(*http.Request) bool
 	refreshBuiltModels       func(context.Context) ([]models.Built, error)
 	modelDiscoveryIncomplete bool
 	modelCatalogMu           sync.RWMutex
@@ -931,12 +938,17 @@ type ListDirectoryResponse struct {
 // handleListDirectory lists the contents of a directory for the directory picker
 func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
+	executablesOnly := r.URL.Query().Get("executables_only") == "true"
 	m, err := s.requestMachine(r)
 	if err != nil {
 		machineError(w, err)
 		return
 	}
 	if m.vm != nil {
+		if executablesOnly {
+			http.Error(w, "executable browsing is only available on the host", http.StatusBadRequest)
+			return
+		}
 		response, err := m.listDirectory(path)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -1002,12 +1014,19 @@ func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	// Build response with only directories (for directory picker)
 	var entries []DirectoryEntry
 	for _, entry := range dirEntries {
-		// Only include directories
-		if entry.IsDir() {
-			entries = append(entries, DirectoryEntry{
-				Name:  entry.Name(),
-				IsDir: true,
-			})
+		if executablesOnly {
+			entryPath := filepath.Join(path, entry.Name())
+			info, err := os.Stat(entryPath)
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				entries = append(entries, DirectoryEntry{Name: entry.Name(), IsDir: true})
+			} else if info.Mode().IsRegular() && syscall.Access(entryPath, 1) == nil {
+				entries = append(entries, DirectoryEntry{Name: entry.Name()})
+			}
+		} else if entry.IsDir() {
+			entries = append(entries, DirectoryEntry{Name: entry.Name(), IsDir: true})
 		}
 	}
 
@@ -1018,6 +1037,9 @@ func (s *Server) handleListDirectory(w http.ResponseWriter, r *http.Request) {
 	sem := make(chan struct{}, 16)
 	var wg sync.WaitGroup
 	for i := range entries {
+		if !entries[i].IsDir {
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

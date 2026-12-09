@@ -258,6 +258,7 @@ type shelley struct {
 	cwd       string // the server's working directory: a git repository
 	home      string
 	serverEnv []string
+	serveArgs []string
 	launch    lazycue.Launch
 	vars      map[string]string
 	calls     map[string]func(ctx context.Context) (string, error)
@@ -622,8 +623,9 @@ func (s *shelley) start() {
 		}
 	}
 	portFile := filepath.Join(s.dir, "port")
-	cmd := exec.Command(e2eBin, "--predictable-only", "--db", filepath.Join(s.dir, "test.db"),
-		"serve", "--port", "0", "--port-file", portFile, "--socket", filepath.Join(s.dir, "client.sock"))
+	args := []string{"--predictable-only", "--db", filepath.Join(s.dir, "test.db"),
+		"serve", "--port", "0", "--port-file", portFile, "--socket", filepath.Join(s.dir, "client.sock")}
+	cmd := exec.Command(e2eBin, append(args, s.serveArgs...)...)
 	cmd.Dir = s.cwd
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = append(hermeticGitEnv(os.Environ()),

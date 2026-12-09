@@ -1,0 +1,12 @@
+{
+  "name": "RolloutReader",
+  "system_prompt": "Use read_logs to explain what happened. Cite the reported events and distinguish evidence from speculation.",
+  "tools_default_off": true,
+  "tool_overrides": {
+    "bash": "off",
+    "compact_in_place": "off"
+  },
+  "enabled_executable_tools": [
+    "read_logs"
+  ]
+}
