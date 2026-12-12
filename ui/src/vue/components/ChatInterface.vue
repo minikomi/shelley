@@ -5686,6 +5686,14 @@ function beginReview(machine?: string, root?: string) {
 }
 
 function openWorkspaceReview(view: "diff" | "graph") {
+  if (showDiffViewer.value) {
+    if (view === "graph") onOpenGitGraphFromDiff();
+    return;
+  }
+  if (showGitGraph.value) {
+    if (view === "diff") showReviewDiff();
+    return;
+  }
   reviewSelection.value = null;
   reviewCheckout.value = undefined;
   beginReview();
@@ -5802,10 +5810,19 @@ function openDiffDraftFile(note: DraftDiffComment) {
 }
 
 function onOpenGitGraphFromDiff() {
+  if (showGitGraph.value) {
+    onDiffViewerClose();
+    return;
+  }
   rememberDiffSelection();
   showDiffViewer.value = false;
   showGitGraph.value = true;
   returnToDiffFromGraph.value = true;
+}
+
+function showReviewDiff() {
+  if (returnToDiffFromGraph.value) onGitGraphClose();
+  else showDiffViewer.value = true;
 }
 
 function onGitGraphOpenDiff(
@@ -5815,11 +5832,10 @@ function onGitGraphOpenDiff(
   to = commit === "working" ? "working" : "self",
 ) {
   pinReviewCheckout(checkout);
-  returnToDiffFromGraph.value = false;
   const previous = reviewSelection.value;
   const sameRange = previous?.diff === commit && previous.to === to;
   reviewSelection.value = { diff: commit, to, file: file ?? (sameRange ? previous.file : null) };
-  showDiffViewer.value = true;
+  showReviewDiff();
 }
 
 function onGitGraphClose() {
