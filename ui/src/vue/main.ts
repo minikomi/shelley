@@ -48,6 +48,8 @@ if (exportId) {
   app.directive("tooltip", Tooltip);
   app.mount(rootContainer);
 } else {
+  const paging = new URLSearchParams(location.search).get("paging");
+  if (paging === "0" || paging === "1") localStorage.setItem("shelley_history_paging", paging);
   initializeNotifications();
   initBookmarklet();
   const app = createApp(App);

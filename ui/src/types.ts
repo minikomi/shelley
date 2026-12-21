@@ -269,6 +269,7 @@ export interface StreamDelta {
 // StreamResponse represents the streaming response format
 export interface StreamResponse extends Omit<StreamResponseForTS, "messages"> {
   messages?: Message[];
+  has_older?: boolean;
   context_window_size?: number;
   conversation_list_patch?: ConversationListPatchEvent;
   heartbeat?: boolean;

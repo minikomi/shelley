@@ -235,6 +235,7 @@ const props = defineProps<{
   conversationId: string;
 }>();
 const emit = defineEmits<{
+  (e: "need-history", preserveAnchor?: boolean): void;
   (e: "scroll-bottom"): void;
   (e: "scroll-away"): void;
 }>();
@@ -725,6 +726,7 @@ function positionOpenList() {
 }
 
 async function handleShow() {
+  emit("need-history");
   instantClose.value = false;
   refreshRenderedThumbnails();
   open.value = true;
@@ -953,6 +955,7 @@ function resolveFragmentWithRetry() {
       navigation.resolved = true;
       return;
     }
+    emit("need-history", false);
     if (++tries < 10) fragmentRetry = window.setTimeout(tryScroll, 100);
   };
   tryScroll();
