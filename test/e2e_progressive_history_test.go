@@ -12,7 +12,6 @@ Before clicking that entry, call "outlines" and assert 1, then call "transcripts
 Click that entry.
 The TOC should close, the URL should become /c/{{SLUG}}#{{FRAGMENT}}, and the top of
 [data-message-id="{{FIRST}}"] should be inside the .messages-container viewport.`, func(s *shelley) {
-		s.pageFlag("progressive-history-loading", true)
 		c := s.loremipsum("medium")
 		body := s.conversationBody(c.ID)
 		path := "/api/conversation/" + c.ID
