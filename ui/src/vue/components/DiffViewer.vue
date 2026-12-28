@@ -15,6 +15,7 @@
 <template>
   <div v-if="isOpen" class="diff-viewer-overlay">
     <div ref="containerRef" class="diff-viewer-container">
+      <slot name="chat-group" />
       <!-- Toast notifications -->
       <div
         v-if="saveStatus !== 'idle'"

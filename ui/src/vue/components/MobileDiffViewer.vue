@@ -2,6 +2,7 @@
 <template>
   <div v-if="isOpen" class="diff-viewer-overlay" :style="commentViewport ?? undefined">
     <div ref="containerRef" class="diff-viewer-container diff-viewer-rethink diff-viewer-readonly">
+      <slot name="chat-group" />
       <!-- Toast notifications -->
       <div
         v-if="review.sent.value && !review.error.value"
