@@ -238,6 +238,8 @@ func setUp(ctx context.Context, setup func(s *shelley)) (*lazycue.Env, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Browser fixtures use predictable models, not the host's LLM integrations.
+	sh.globalFlags = []string{"--disable-llm-integration"}
 	if err := sh.try(func() {
 		if setup != nil {
 			setup(sh)
@@ -260,14 +262,15 @@ type setupError struct{ err error }
 // shelley is the server an attempt at an e2e test runs against, and what its
 // setup function prepares.
 type shelley struct {
-	ctx       context.Context
-	dir       string // holds everything below
-	cwd       string // the server's working directory: a git repository
-	home      string
-	serverEnv []string
-	launch    lazycue.Launch
-	vars      map[string]string
-	calls     map[string]func(ctx context.Context) (string, error)
+	ctx         context.Context
+	dir         string // holds everything below
+	cwd         string // the server's working directory: a git repository
+	home        string
+	serverEnv   []string
+	globalFlags []string
+	launch      lazycue.Launch
+	vars        map[string]string
+	calls       map[string]func(ctx context.Context) (string, error)
 
 	mux       *http.ServeMux
 	pass      http.Handler    // passes a request on to the server
@@ -633,8 +636,9 @@ func (s *shelley) start() {
 		}
 	}
 	portFile := filepath.Join(s.dir, "port")
-	cmd := exec.Command(e2eBin, "--predictable-only", "--db", filepath.Join(s.dir, "test.db"),
-		"serve", "--port", "0", "--port-file", portFile, "--socket", filepath.Join(s.dir, "client.sock"))
+	args := append([]string{"--predictable-only", "--db", filepath.Join(s.dir, "test.db")}, s.globalFlags...)
+	args = append(args, "serve", "--port", "0", "--port-file", portFile, "--socket", filepath.Join(s.dir, "client.sock"))
+	cmd := exec.Command(e2eBin, args...)
 	cmd.Dir = s.cwd
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = append(hermeticGitEnv(os.Environ()),
